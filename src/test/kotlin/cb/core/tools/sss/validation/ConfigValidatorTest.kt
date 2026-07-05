@@ -158,15 +158,14 @@ class ConfigValidatorTest {
 
     @Test
     fun `should perform comprehensive validation`() {
-        // Valid configuration
+        // Valid configuration validates for splitting (config + secret size together).
         val config1 = SSSConfig(threshold = 3, totalShares = 5)
-        val result1 = ConfigValidator.validate(config1)
+        val result1 = ConfigValidator.validateForSplitting(config1, secretSize = 32)
         Assertions.assertTrue(result1.isSuccess())
         Assertions.assertEquals(config1, result1.getOrNull())
-        
-        // The SSSConfig constructor already validates, so we can't easily create invalid configs
-        // But we can test the error handling path
-        val result2 = ConfigValidator.validate(config1)
+
+        // Security parameters also validate for a valid config.
+        val result2 = ConfigValidator.validateSecurityParameters(config1)
         Assertions.assertTrue(result2.isSuccess())
     }
 

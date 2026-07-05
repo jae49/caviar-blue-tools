@@ -30,13 +30,10 @@ class ShamirSecretSharingTest {
         val config = SSSConfig(threshold = 3, totalShares = 5)
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
+        val shares = splitResult.expectSuccess().shares.take(3)
+        val reconstructResult = sss.reconstruct(shares, splitResult.expectSuccess().metadata)
         
-        val shares = (splitResult as SSSResult.Success).value.shares.take(3)
-        val reconstructResult = sss.reconstruct(shares, splitResult.value.metadata)
-        
-        assertTrue(reconstructResult is SSSResult.Success)
-        assertArrayEquals(secret, (reconstructResult as SSSResult.Success).value)
+        assertArrayEquals(secret, reconstructResult.expectSuccess())
     }
     
     @Test
@@ -46,8 +43,7 @@ class ShamirSecretSharingTest {
         
         val splitResult = sss.split(secretString, config)
         
-        assertTrue(splitResult is SSSResult.Success)
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         assertEquals(4, shares.size)
     }
     
@@ -61,8 +57,7 @@ class ShamirSecretSharingTest {
         
         val reconstructResult = sss.reconstructString(shares)
         
-        assertTrue(reconstructResult is SSSResult.Success)
-        assertEquals(secretString, (reconstructResult as SSSResult.Success).value)
+        assertEquals(secretString, reconstructResult.expectSuccess())
     }
     
     @Test
@@ -83,8 +78,7 @@ class ShamirSecretSharingTest {
     fun `validateShares should reject empty shares`() {
         val validationResult = sss.validateShares(emptyList())
         
-        assertTrue(validationResult is SSSResult.Failure)
-        assertEquals(SSSError.INSUFFICIENT_SHARES, (validationResult as SSSResult.Failure).error)
+        assertEquals(SSSError.INSUFFICIENT_SHARES, validationResult.expectFailure().error)
     }
     
     @Test
@@ -100,8 +94,7 @@ class ShamirSecretSharingTest {
         
         val validationResult = sss.validateShares(listOf(share1, share2))
         
-        assertTrue(validationResult is SSSResult.Failure)
-        assertEquals(SSSError.INVALID_SHARE, (validationResult as SSSResult.Failure).error)
+        assertEquals(SSSError.INVALID_SHARE, validationResult.expectFailure().error)
     }
     
     @Test
@@ -123,8 +116,7 @@ class ShamirSecretSharingTest {
         
         val validationResult = sss.validateShares(listOf(share1, share2))
         
-        assertTrue(validationResult is SSSResult.Failure)
-        assertEquals(SSSError.INCOMPATIBLE_SHARES, (validationResult as SSSResult.Failure).error)
+        assertEquals(SSSError.INCOMPATIBLE_SHARES, validationResult.expectFailure().error)
     }
     
     @Test
@@ -140,8 +132,7 @@ class ShamirSecretSharingTest {
         
         val validationResult = sss.validateShares(listOf(share1, share2), metadata)
         
-        assertTrue(validationResult is SSSResult.Failure)
-        assertEquals(SSSError.INSUFFICIENT_SHARES, (validationResult as SSSResult.Failure).error)
+        assertEquals(SSSError.INSUFFICIENT_SHARES, validationResult.expectFailure().error)
     }
     
     @Test
@@ -195,8 +186,7 @@ class ShamirSecretSharingTest {
         // Reconstruct without metadata
         val reconstructResult = sss.reconstruct(shares)
         
-        assertTrue(reconstructResult is SSSResult.Success)
-        assertArrayEquals(secret, (reconstructResult as SSSResult.Success).value)
+        assertArrayEquals(secret, reconstructResult.expectSuccess())
     }
     
     @Test
@@ -209,8 +199,7 @@ class ShamirSecretSharingTest {
         
         val reconstructResult = sss.reconstruct(shares)
         
-        assertTrue(reconstructResult is SSSResult.Success)
-        assertArrayEquals(secret, (reconstructResult as SSSResult.Success).value)
+        assertArrayEquals(secret, reconstructResult.expectSuccess())
     }
     
     @Test
@@ -223,7 +212,6 @@ class ShamirSecretSharingTest {
         
         val reconstructResult = sss.reconstructString(shares)
         
-        assertTrue(reconstructResult is SSSResult.Success)
-        assertEquals(secretString, (reconstructResult as SSSResult.Success).value)
+        assertEquals(secretString, reconstructResult.expectSuccess())
     }
 }

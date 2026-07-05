@@ -277,7 +277,8 @@ class ShareMetadataTest {
         repeat(100) {
             val id = ShareMetadata.generateShareSetId()
             Assertions.assertTrue(id.isNotBlank())
-            Assertions.assertTrue(id.matches(Regex("\\d+-\\d+")))
+            // Secure format: millisecond timestamp prefix + cryptographically random hex suffix.
+            Assertions.assertTrue(id.matches(Regex("\\d+-[0-9a-f]+")))
             ids.add(id)
         }
         
@@ -291,12 +292,19 @@ class ShareMetadataTest {
         val config = SSSConfig(threshold = 3, totalShares = 5)
         
         val metadata = ShareMetadata.create(secret, config)
-        
+
         Assertions.assertEquals(config.threshold, metadata.threshold)
         Assertions.assertEquals(config.totalShares, metadata.totalShares)
         Assertions.assertEquals(secret.size, metadata.secretSize)
-        Assertions.assertArrayEquals(ShareMetadata.computeSecretHash(secret), metadata.secretHash)
-        Assertions.assertTrue(metadata.validateSecret(secret))
+        // v3: the commitment is a hash of a random salt, independent of the secret.
+        Assertions.assertEquals(32, metadata.secretHash.size)
+        Assertions.assertFalse(
+            ShareMetadata.computeSecretHash(secret).contentEquals(metadata.secretHash),
+            "commitment must not be SHA-256(secret) — that would leak the secret"
+        )
+        // Two splits of the same secret produce different commitments (random salt).
+        val other = ShareMetadata.create(secret, config)
+        Assertions.assertFalse(other.secretHash.contentEquals(metadata.secretHash))
     }
 
     @Test

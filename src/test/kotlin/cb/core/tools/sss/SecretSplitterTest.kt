@@ -31,8 +31,7 @@ class SecretSplitterTest {
         
         val result = splitter.split(secret, config)
         
-        assertTrue(result is SSSResult.Success)
-        val splitResult = (result as SSSResult.Success).value
+        val splitResult = result.expectSuccess()
         assertEquals(5, splitResult.shares.size)
         assertEquals(2, splitResult.metadata.threshold)
         assertEquals(5, splitResult.metadata.totalShares)
@@ -86,8 +85,7 @@ class SecretSplitterTest {
         
         val result = splitter.split(secret, config)
         
-        assertTrue(result is SSSResult.Success)
-        val shares = (result as SSSResult.Success).value.shares
+        val shares = result.expectSuccess().shares
         assertEquals(3, shares.size)
         shares.forEach { assertEquals(1, it.data.size) }
     }
@@ -99,8 +97,7 @@ class SecretSplitterTest {
         
         val result = splitter.split(secret, config)
         
-        assertTrue(result is SSSResult.Success)
-        val shares = (result as SSSResult.Success).value.shares
+        val shares = result.expectSuccess().shares
         shares.forEach { assertEquals(1024, it.data.size) }
     }
     
@@ -111,8 +108,7 @@ class SecretSplitterTest {
         
         val result = splitter.split(secret, config)
         
-        assertTrue(result is SSSResult.Failure)
-        assertEquals(SSSError.INVALID_SECRET, (result as SSSResult.Failure).error)
+        assertEquals(SSSError.INVALID_SECRET, result.expectFailure().error)
     }
     
     @Test
@@ -122,8 +118,7 @@ class SecretSplitterTest {
         
         val result = splitter.split(secret, config)
         
-        assertTrue(result is SSSResult.Failure)
-        assertEquals(SSSError.INVALID_SECRET, (result as SSSResult.Failure).error)
+        assertEquals(SSSError.INVALID_SECRET, result.expectFailure().error)
     }
     
     @Test
@@ -150,7 +145,10 @@ class SecretSplitterTest {
         assertEquals(secret.size, metadata?.secretSize)
         assertEquals(3, metadata?.threshold)
         assertEquals(7, metadata?.totalShares)
-        assertArrayEquals(ShareMetadata.computeSecretHash(secret), metadata?.secretHash)
+        // v3: the commitment is a 32-byte hash of a random salt, NOT SHA-256(secret)
+        // (embedding the secret's hash would leak it to any single-share holder).
+        assertEquals(32, metadata?.secretHash?.size)
+        assertFalse(ShareMetadata.computeSecretHash(secret).contentEquals(metadata?.secretHash))
     }
     
     @Test
@@ -160,9 +158,8 @@ class SecretSplitterTest {
         
         val result = splitter.split(secret, config)
         
-        assertTrue(result is SSSResult.Success)
         // With threshold = 1, each share should contain the secret
-        val shares = (result as SSSResult.Success).value.shares
+        val shares = result.expectSuccess().shares
         shares.forEach { share ->
             assertArrayEquals(secret, share.data)
         }
@@ -175,8 +172,7 @@ class SecretSplitterTest {
         
         val result = splitter.split(secret, config)
         
-        assertTrue(result is SSSResult.Success)
-        val shares = (result as SSSResult.Success).value.shares
+        val shares = result.expectSuccess().shares
         assertEquals(4, shares.size)
     }
 }

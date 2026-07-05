@@ -39,36 +39,28 @@ class SecretReconstructor {
     fun reconstruct(
         shares: List<SecretShare>,
         metadata: ShareMetadata? = null
+    ): SSSResult<ByteArray> = reconstruct(shares, metadata, skipValidation = false)
+
+    /**
+     * Reconstructs a secret, optionally skipping share validation.
+     *
+     * [skipValidation] lets a caller that has already run
+     * [cb.core.tools.sss.validation.ShareValidator.validateSharesForReconstruction]
+     * (e.g. via `ShamirSecretSharing.validateShares`) avoid running the full
+     * share-validation pipeline a second time. The default public path validates
+     * exactly once.
+     */
+    internal fun reconstruct(
+        shares: List<SecretShare>,
+        metadata: ShareMetadata?,
+        skipValidation: Boolean
     ): SSSResult<ByteArray> {
-        // Validate shares using ShareValidator
-        val validationResult = ShareValidator.validateSharesForReconstruction(shares)
-        if (validationResult is SSSResult.Failure) {
-            // Map to secure error messages based on error type
-            val errorCategory = when {
-                validationResult.message.contains("hash", ignoreCase = true) -> 
-                    SecureErrorHandler.ErrorCategory.INVALID_SHARE_FORMAT
-                validationResult.message.contains("insufficient", ignoreCase = true) -> 
-                    SecureErrorHandler.ErrorCategory.INSUFFICIENT_SHARES
-                validationResult.message.contains("mismatch", ignoreCase = true) -> 
-                    SecureErrorHandler.ErrorCategory.INCOMPATIBLE_SHARES
-                else -> 
-                    SecureErrorHandler.ErrorCategory.VALIDATION_FAILED
-            }
-            
-            val errorType = when (errorCategory) {
-                SecureErrorHandler.ErrorCategory.INVALID_SHARE_FORMAT -> SSSError.INVALID_SHARE
-                SecureErrorHandler.ErrorCategory.INSUFFICIENT_SHARES -> SSSError.INSUFFICIENT_SHARES
-                SecureErrorHandler.ErrorCategory.INCOMPATIBLE_SHARES -> SSSError.INCOMPATIBLE_SHARES
-                else -> SSSError.INVALID_SHARE
-            }
-            
-            val secureMessage = SecureErrorHandler.sanitizeError(
-                IllegalArgumentException(validationResult.message), 
-                errorCategory
-            )
-            return SSSResult.Failure(errorType, secureMessage)
+        // Validate shares using ShareValidator (unless the caller pre-validated).
+        if (!skipValidation) {
+            val validationFailure = validateOrNull(shares)
+            if (validationFailure != null) return validationFailure
         }
-        
+
         // Extract threshold from first share's metadata
         val threshold = shares.first().metadata.threshold
         
@@ -103,6 +95,39 @@ class SecretReconstructor {
         return SSSResult.Success(reconstructedSecret)
     }
     
+    /**
+     * Runs the full share-validation pipeline, returning a sanitized [SSSResult.Failure]
+     * if the shares are invalid, or null if they pass.
+     */
+    private fun validateOrNull(shares: List<SecretShare>): SSSResult<ByteArray>? {
+        val validationResult = ShareValidator.validateSharesForReconstruction(shares)
+        if (validationResult !is SSSResult.Failure) return null
+
+        val errorCategory = when {
+            validationResult.message.contains("hash", ignoreCase = true) ->
+                SecureErrorHandler.ErrorCategory.INVALID_SHARE_FORMAT
+            validationResult.message.contains("insufficient", ignoreCase = true) ->
+                SecureErrorHandler.ErrorCategory.INSUFFICIENT_SHARES
+            validationResult.message.contains("mismatch", ignoreCase = true) ->
+                SecureErrorHandler.ErrorCategory.INCOMPATIBLE_SHARES
+            else ->
+                SecureErrorHandler.ErrorCategory.VALIDATION_FAILED
+        }
+
+        val errorType = when (errorCategory) {
+            SecureErrorHandler.ErrorCategory.INVALID_SHARE_FORMAT -> SSSError.INVALID_SHARE
+            SecureErrorHandler.ErrorCategory.INSUFFICIENT_SHARES -> SSSError.INSUFFICIENT_SHARES
+            SecureErrorHandler.ErrorCategory.INCOMPATIBLE_SHARES -> SSSError.INCOMPATIBLE_SHARES
+            else -> SSSError.INVALID_SHARE
+        }
+
+        val secureMessage = SecureErrorHandler.sanitizeError(
+            IllegalArgumentException(validationResult.message),
+            errorCategory
+        )
+        return SSSResult.Failure(errorType, secureMessage)
+    }
+
     /**
      * Computes the Lagrange basis weights `l_i(0)` for the given share indices.
      *
@@ -140,7 +165,7 @@ class SecretReconstructor {
         secret: ByteArray,
         metadata: ShareMetadata
     ): SSSResult<Unit> {
-        // Validate secret size
+        // Validate reconstructed secret size against the metadata.
         if (secret.size != metadata.secretSize) {
             val secureMessage = SecureErrorHandler.sanitizeError(
                 IllegalArgumentException("Size mismatch"),
@@ -148,16 +173,11 @@ class SecretReconstructor {
             )
             return SSSResult.Failure(SSSError.RECONSTRUCTION_FAILED, secureMessage)
         }
-        
-        // Validate secret hash
-        if (!metadata.validateSecret(secret)) {
-            val secureMessage = SecureErrorHandler.sanitizeError(
-                IllegalArgumentException("Hash mismatch"),
-                SecureErrorHandler.ErrorCategory.VALIDATION_FAILED
-            )
-            return SSSResult.Failure(SSSError.RECONSTRUCTION_FAILED, secureMessage)
-        }
-        
+
+        // Note: no secret-hash check here. From v3 on, metadata.secretHash is a
+        // commitment to a random salt (not SHA-256(secret)), so it cannot — and must
+        // not — be used to verify the secret. Integrity is already guaranteed per
+        // share by SecretShare.dataHash and cross-share by the shared commitment.
         return SSSResult.Success(Unit)
     }
 }

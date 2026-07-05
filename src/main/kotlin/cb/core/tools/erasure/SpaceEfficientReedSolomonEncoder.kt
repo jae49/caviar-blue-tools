@@ -16,10 +16,8 @@
 
 package cb.core.tools.erasure
 
-import cb.core.tools.erasure.math.GaloisField
 import cb.core.tools.erasure.matrix.RSMatrix
 import cb.core.tools.erasure.models.*
-import java.security.MessageDigest
 
 /**
  * Space-efficient Reed-Solomon encoder that minimizes storage overhead.
@@ -85,39 +83,24 @@ class SpaceEfficientReedSolomonEncoder {
         
         // Cauchy parity matrix (MDS); region multiply-add a whole shard at a time.
         val parityMatrix = RSMatrix.parityMatrix(dataShards, parityShards)
-        for (i in 0 until parityShards) {
-            val parityShard = ByteArray(actualShardSize)
-            for (j in 0 until dataShards) {
-                GaloisField.multiplyRegionInto(parityMatrix[i][j], shards[j], parityShard)
-            }
-            shards.add(parityShard)
-        }
+        shards.addAll(encodeParityInto(parityMatrix, shards.toList(), parityShards, actualShardSize))
 
         return shards
     }
     
     private fun calculateOptimalShardSize(dataSize: Int, config: EncodingConfig): Int {
-        // For small files, use a shard size that minimizes padding
+        // The minimal-padding shard size, clamped to a practical range. This only
+        // selects the single-vs-multi-chunk threshold in encode(); encodeSingleChunk
+        // already sizes shards at ceil(dataSize/dataShards) for minimal padding, so the
+        // former power-of-2 rounding here had no effect on actual shard sizing.
         val minShardSize = 256 // Minimum practical shard size
         val maxShardSize = config.shardSize // Maximum from config
-        
-        // Calculate the ideal shard size (no padding)
         val idealShardSize = (dataSize + config.dataShards - 1) / config.dataShards
-        
-        // Choose a shard size that balances efficiency and practicality
-        return when {
-            idealShardSize <= minShardSize -> minShardSize
-            idealShardSize >= maxShardSize -> maxShardSize
-            else -> {
-                // Round up to next power of 2 for better alignment
-                val nextPowerOf2 = 1 shl (32 - Integer.numberOfLeadingZeros(idealShardSize - 1))
-                minOf(nextPowerOf2, maxShardSize)
-            }
-        }
+        return idealShardSize.coerceIn(minShardSize, maxShardSize)
     }
     
     private fun encodeSingleChunk(data: ByteArray, config: EncodingConfig): List<Shard> {
-        val checksum = calculateChecksum(data)
+        val checksum = sha256Hex(data)
         
         // Minimal padding - only pad to make divisible by dataShards
         val paddedSize = ((data.size + config.dataShards - 1) / config.dataShards) * config.dataShards
@@ -146,26 +129,17 @@ class SpaceEfficientReedSolomonEncoder {
         
         // Cauchy parity matrix (MDS); region multiply-add a whole shard at a time.
         val parityMatrix = RSMatrix.parityMatrix(config.dataShards, config.parityShards)
-        for (i in 0 until config.parityShards) {
-            val parityShard = ByteArray(actualShardSize)
-            for (j in 0 until config.dataShards) {
-                GaloisField.multiplyRegionInto(parityMatrix[i][j], shards[j].data, parityShard)
-            }
-            shards.add(Shard(config.dataShards + i, parityShard, metadata))
+        val parity = encodeParityInto(parityMatrix, shards.map { it.data }, config.parityShards, actualShardSize)
+        for (i in parity.indices) {
+            shards.add(Shard(config.dataShards + i, parity[i], metadata))
         }
 
         return shards
     }
-    
+
     private fun encodeMultiChunk(data: ByteArray, config: EncodingConfig): List<Shard> {
         // For larger files, use the standard encoder
         val standardEncoder = ReedSolomonEncoder()
         return standardEncoder.encode(data, config)
-    }
-    
-    private fun calculateChecksum(data: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val hash = digest.digest(data)
-        return hash.joinToString("") { "%02x".format(it) }
     }
 }

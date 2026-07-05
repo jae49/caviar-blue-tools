@@ -1,8 +1,8 @@
 package cb.core.tools.erasure.matrix
 
-import cb.core.tools.erasure.math.GaloisField
+import cb.core.tools.erasure.encodeParityInto
 import cb.core.tools.erasure.models.*
-import java.security.MessageDigest
+import cb.core.tools.erasure.sha256Hex
 
 /**
  * Systematic Reed-Solomon encoder using matrix multiplication.
@@ -25,25 +25,27 @@ class SystematicRSEncoder {
      */
     fun encode(data: ByteArray, config: EncodingConfig): List<Shard> {
         require(data.isNotEmpty()) { "Data cannot be empty" }
-        
-        val checksum = calculateChecksum(data)
+
+        val checksum = sha256Hex(data)
         val metadata = ShardMetadata(
             originalSize = data.size.toLong(),
             config = config,
             checksum = checksum
         )
-        
-        val paddedData = padData(data, config)
-        val chunks = chunkData(paddedData, config)
-        
-        val shards = mutableListOf<Shard>()
-        
-        for (chunkIndex in chunks.indices) {
-            val chunk = chunks[chunkIndex]
-            val encodedShards = encodeChunk(chunk, config, metadata, chunkIndex)
-            shards.addAll(encodedShards)
+
+        // Encode straight from source slices: the only per-shard allocation is the
+        // shard's own storage (zero-padded automatically at the tail). No separate
+        // pad-whole-input or copy-each-chunk passes. The chunk count matches the old
+        // pad+chunk path by the identity ceil(ceil(n/s)/d) == ceil(n/(s*d)).
+        val chunkSize = config.shardSize * config.dataShards
+        val numChunks = (data.size + chunkSize - 1) / chunkSize
+        val parityMatrix = RSMatrix.parityMatrix(config.dataShards, config.parityShards)
+
+        val shards = ArrayList<Shard>(numChunks * config.totalShards)
+        for (chunkIndex in 0 until numChunks) {
+            encodeChunkFromSource(data, chunkIndex * chunkSize, config, metadata, chunkIndex, parityMatrix, shards)
         }
-        
+
         return shards
     }
     
@@ -84,15 +86,7 @@ class SystematicRSEncoder {
         // (the data shards above) and the parity rows are a Cauchy matrix, which
         // guarantees the MDS property (recover from ANY k of n). See RSMatrix.
         val parityMatrix = RSMatrix.parityMatrix(dataShards, parityShards)
-
-        // Generate parity shards a whole shard at a time via region multiply-add.
-        for (i in 0 until parityShards) {
-            val parityShard = ByteArray(shardSize)
-            for (j in 0 until dataShards) {
-                GaloisField.multiplyRegionInto(parityMatrix[i][j], shards[j], parityShard)
-            }
-            shards.add(parityShard)
-        }
+        shards.addAll(encodeParityInto(parityMatrix, shards.toList(), parityShards, shardSize))
 
         return shards
     }
@@ -107,69 +101,46 @@ class SystematicRSEncoder {
      */
     fun getEncodingMatrix(dataShards: Int, totalShards: Int): Array<IntArray> =
         RSMatrix.generator(dataShards, totalShards)
-    
-    private fun calculateChecksum(data: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val hash = digest.digest(data)
-        return hash.joinToString("") { "%02x".format(it) }
-    }
-    
-    private fun padData(data: ByteArray, config: EncodingConfig): ByteArray {
-        val totalDataSize = ((data.size + config.shardSize - 1) / config.shardSize) * config.shardSize
-        val paddedData = ByteArray(totalDataSize)
-        System.arraycopy(data, 0, paddedData, 0, data.size)
-        return paddedData
-    }
-    
-    private fun chunkData(data: ByteArray, config: EncodingConfig): List<ByteArray> {
-        val chunks = mutableListOf<ByteArray>()
-        val chunkSize = config.shardSize * config.dataShards
-        
-        for (i in data.indices step chunkSize) {
-            val endIndex = minOf(i + chunkSize, data.size)
-            val chunk = ByteArray(chunkSize)
-            System.arraycopy(data, i, chunk, 0, endIndex - i)
-            chunks.add(chunk)
-        }
-        
-        return chunks
-    }
-    
-    private fun encodeChunk(
-        chunk: ByteArray,
+
+    /**
+     * Encodes one chunk directly from [source] starting at [chunkStart], appending the
+     * data shards followed by the parity shards to [out].
+     *
+     * Each data shard is copied once from the source (the tail shard is zero-padded
+     * automatically by the fresh `ByteArray`); there is no intermediate whole-input
+     * pad buffer and no per-chunk copy. [parityMatrix] is passed in pre-fetched so it
+     * is not looked up per chunk.
+     */
+    private fun encodeChunkFromSource(
+        source: ByteArray,
+        chunkStart: Int,
         config: EncodingConfig,
         metadata: ShardMetadata,
-        chunkIndex: Int
-    ): List<Shard> {
-        val shards = mutableListOf<Shard>()
-        
-        // Create data shards by splitting the chunk
+        chunkIndex: Int,
+        parityMatrix: Array<IntArray>,
+        out: MutableList<Shard>
+    ) {
+        val shardSize = config.shardSize
+        val dataShards = ArrayList<ByteArray>(config.dataShards)
+
+        // Create data shards by copying source slices directly.
         for (shardIndex in 0 until config.dataShards) {
-            val shardData = ByteArray(config.shardSize)
-            val startIndex = shardIndex * config.shardSize
-            val endIndex = minOf(startIndex + config.shardSize, chunk.size)
-            
-            if (startIndex < chunk.size) {
-                System.arraycopy(chunk, startIndex, shardData, 0, endIndex - startIndex)
+            val shardData = ByteArray(shardSize)
+            val startIndex = chunkStart + shardIndex * shardSize
+            if (startIndex < source.size) {
+                val length = minOf(shardSize, source.size - startIndex)
+                System.arraycopy(source, startIndex, shardData, 0, length)
             }
-            
             val globalShardIndex = chunkIndex * config.totalShards + shardIndex
-            shards.add(Shard(globalShardIndex, shardData, metadata))
+            dataShards.add(shardData)
+            out.add(Shard(globalShardIndex, shardData, metadata))
         }
-        
-        // Cauchy parity matrix (MDS, cached in RSMatrix).
-        val parityMatrix = RSMatrix.parityMatrix(config.dataShards, config.parityShards)
 
         // Generate parity shards a whole shard at a time via region multiply-add.
-        for (parityIndex in 0 until config.parityShards) {
-            val parityShard = ByteArray(config.shardSize)
-            for (j in 0 until config.dataShards) {
-                GaloisField.multiplyRegionInto(parityMatrix[parityIndex][j], shards[j].data, parityShard)
-            }
+        val parityShards = encodeParityInto(parityMatrix, dataShards, config.parityShards, shardSize)
+        for (parityIndex in parityShards.indices) {
             val globalShardIndex = chunkIndex * config.totalShards + config.dataShards + parityIndex
-            shards.add(Shard(globalShardIndex, parityShard, metadata))
+            out.add(Shard(globalShardIndex, parityShards[parityIndex], metadata))
         }
-
-        return shards
     }
 }

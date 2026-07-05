@@ -28,6 +28,7 @@ class ReedSolomonDecoder {
     }
     
     fun canReconstruct(shards: List<Shard>, config: EncodingConfig): Boolean {
-        return shards.size >= config.dataShards
+        // Single implementation lives in SystematicRSDecoder.
+        return systematicDecoder.canReconstruct(shards, config)
     }
 }

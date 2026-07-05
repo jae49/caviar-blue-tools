@@ -31,15 +31,11 @@ class ExtremeConfigurationTest {
         val secret = "Single share secret".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         assertEquals(1, shares.size)
         
         val reconstructResult = sss.reconstruct(shares)
-        assertTrue(reconstructResult is SSSResult.Success)
-        
-        val reconstructed = (reconstructResult as SSSResult.Success).value
+        val reconstructed = reconstructResult.expectSuccess()
         assertArrayEquals(secret, reconstructed)
     }
     
@@ -49,17 +45,13 @@ class ExtremeConfigurationTest {
         val secret = "Minimal threshold".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         assertEquals(2, shares.size)
         
         // Should reconstruct from any single share
         for (share in shares) {
             val reconstructResult = sss.reconstruct(listOf(share))
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
         }
     }
@@ -70,16 +62,12 @@ class ExtremeConfigurationTest {
         val secret = "All shares required".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         assertEquals(2, shares.size)
         
         // Should only reconstruct with both shares
         val reconstructResult = sss.reconstruct(shares)
-        assertTrue(reconstructResult is SSSResult.Success)
-        
-        val reconstructed = (reconstructResult as SSSResult.Success).value
+        val reconstructed = reconstructResult.expectSuccess()
         assertArrayEquals(secret, reconstructed)
     }
     
@@ -89,18 +77,14 @@ class ExtremeConfigurationTest {
         val secret = "Maximum shares minimal threshold".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         assertEquals(128, shares.size)
         
         // Should reconstruct from any single share
         val testIndices = listOf(0, 1, 63, 64, 126, 127)
         for (index in testIndices) {
             val reconstructResult = sss.reconstruct(listOf(shares[index]))
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
         }
     }
@@ -111,9 +95,7 @@ class ExtremeConfigurationTest {
         val secret = "Almost all shares required".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         assertEquals(128, shares.size)
         
         // Should reconstruct with any 127 shares
@@ -126,9 +108,7 @@ class ExtremeConfigurationTest {
         for (subset in shareSubsets) {
             assertEquals(127, subset.size)
             val reconstructResult = sss.reconstruct(subset)
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
         }
     }
@@ -139,16 +119,12 @@ class ExtremeConfigurationTest {
         val secret = "All 128 shares required".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         assertEquals(128, shares.size)
         
         // Should only reconstruct with all 128 shares
         val reconstructResult = sss.reconstruct(shares)
-        assertTrue(reconstructResult is SSSResult.Success)
-        
-        val reconstructed = (reconstructResult as SSSResult.Success).value
+        val reconstructed = reconstructResult.expectSuccess()
         assertArrayEquals(secret, reconstructed)
     }
     
@@ -196,13 +172,9 @@ class ExtremeConfigurationTest {
         
         for (config in configs) {
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             val reconstructResult = sss.reconstruct(shares.take(config.threshold))
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
         }
     }
@@ -213,9 +185,7 @@ class ExtremeConfigurationTest {
         val secret = "Order independence test".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         
         // Test different orderings of the first 5 shares
         val orderings = listOf(
@@ -228,9 +198,7 @@ class ExtremeConfigurationTest {
         for (ordering in orderings) {
             val orderedShares = ordering.map { shares[it] }
             val reconstructResult = sss.reconstruct(orderedShares)
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
         }
     }
@@ -241,9 +209,7 @@ class ExtremeConfigurationTest {
         val secret = "Multiple valid subsets".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         
         // Test various 3-share combinations
         val combinations = listOf(
@@ -258,9 +224,7 @@ class ExtremeConfigurationTest {
         for (indices in combinations) {
             val subset = indices.map { shares[it] }
             val reconstructResult = sss.reconstruct(subset)
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
         }
     }

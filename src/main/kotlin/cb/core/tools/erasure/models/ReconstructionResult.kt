@@ -74,11 +74,10 @@ data class ReconstructionDiagnostics(
 )
 
 enum class DecodingStrategy {
+    // The two strategies the decoder actually produces. Systematic decoding either
+    // concatenates the data shards directly (all present) or inverts a k×k submatrix.
     FAST_PATH_ALL_DATA,
-    SYNDROME_BASED,
-    MATRIX_INVERSION,
-    POLYNOMIAL_INTERPOLATION,
-    HYBRID
+    MATRIX_INVERSION
 }
 
 data class PerformanceMetrics(
