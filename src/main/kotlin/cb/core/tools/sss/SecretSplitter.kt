@@ -18,11 +18,8 @@ package cb.core.tools.sss
 
 import cb.core.tools.erasure.math.GaloisField
 import cb.core.tools.sss.crypto.PolynomialGenerator
-import cb.core.tools.sss.crypto.SecureRandomGenerator
 import cb.core.tools.sss.models.*
 import cb.core.tools.sss.validation.ConfigValidator
-import cb.core.tools.sss.security.SecureMemory
-import java.time.Instant
 
 /**
  * Core implementation for splitting secrets into shares using Shamir Secret Sharing.
@@ -44,26 +41,15 @@ class SecretSplitter(
      * @return Success result with shares and metadata, or Failure with error details
      */
     fun split(secret: ByteArray, config: SSSConfig): SSSResult<SplitResult> {
-        // Validate configuration
-        val validationResult = configValidator.validate(config)
+        // Validate config and secret size together. SSSConfig's init block already
+        // guarantees config invariants, so the extra value here is the secret-size
+        // check that init cannot perform. (The high-level API sanitizes any leaky
+        // Failure message before it reaches the caller.)
+        val validationResult = configValidator.validateForSplitting(config, secret.size)
         if (validationResult is SSSResult.Failure) {
             return SSSResult.Failure(validationResult.error, validationResult.message, validationResult.cause)
         }
-        
-        // Validate secret size
-        if (secret.isEmpty()) {
-            return SSSResult.Failure(
-                SSSError.INVALID_SECRET,
-                "Secret cannot be empty"
-            )
-        }
-        if (secret.size > config.secretMaxSize) {
-            return SSSResult.Failure(
-                SSSError.INVALID_SECRET,
-                "Secret size (${secret.size}) exceeds maximum allowed (${config.secretMaxSize})"
-            )
-        }
-        
+
         // Generate polynomials for each byte of the secret
         val polynomials = polynomialGenerator.generateCoefficientsForSecret(secret, config)
         

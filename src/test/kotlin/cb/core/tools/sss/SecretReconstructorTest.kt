@@ -35,8 +35,7 @@ class SecretReconstructorTest {
         
         val reconstructResult = reconstructor.reconstruct(shares)
         
-        assertTrue(reconstructResult is SSSResult.Success)
-        assertArrayEquals(originalSecret, (reconstructResult as SSSResult.Success).value)
+        assertArrayEquals(originalSecret, reconstructResult.expectSuccess())
     }
     
     @Test
@@ -58,8 +57,7 @@ class SecretReconstructorTest {
         combinations.forEach { indices ->
             val shares = indices.map { allShares[it] }
             val result = reconstructor.reconstruct(shares)
-            assertTrue(result is SSSResult.Success)
-            assertArrayEquals(originalSecret, (result as SSSResult.Success).value)
+            assertArrayEquals(originalSecret, result.expectSuccess())
         }
     }
     
@@ -73,8 +71,7 @@ class SecretReconstructorTest {
         
         val reconstructResult = reconstructor.reconstruct(shares)
         
-        assertTrue(reconstructResult is SSSResult.Success)
-        assertArrayEquals(originalSecret, (reconstructResult as SSSResult.Success).value)
+        assertArrayEquals(originalSecret, reconstructResult.expectSuccess())
     }
     
     @Test
@@ -88,16 +85,14 @@ class SecretReconstructorTest {
         
         val reconstructResult = reconstructor.reconstruct(shares, metadata)
         
-        assertTrue(reconstructResult is SSSResult.Failure)
-        assertEquals(SSSError.INSUFFICIENT_SHARES, (reconstructResult as SSSResult.Failure).error)
+        assertEquals(SSSError.INSUFFICIENT_SHARES, reconstructResult.expectFailure().error)
     }
     
     @Test
     fun `reconstruct should fail with empty shares`() {
         val reconstructResult = reconstructor.reconstruct(emptyList())
         
-        assertTrue(reconstructResult is SSSResult.Failure)
-        assertEquals(SSSError.INSUFFICIENT_SHARES, (reconstructResult as SSSResult.Failure).error)
+        assertEquals(SSSError.INSUFFICIENT_SHARES, reconstructResult.expectFailure().error)
     }
     
     @Test
@@ -116,8 +111,7 @@ class SecretReconstructorTest {
         
         val reconstructResult = reconstructor.reconstruct(listOf(share1, share2, share3))
         
-        assertTrue(reconstructResult is SSSResult.Failure)
-        assertEquals(SSSError.INVALID_SHARE, (reconstructResult as SSSResult.Failure).error)
+        assertEquals(SSSError.INVALID_SHARE, reconstructResult.expectFailure().error)
     }
     
     @Test
@@ -142,8 +136,7 @@ class SecretReconstructorTest {
         
         val reconstructResult = reconstructor.reconstruct(listOf(share1, share2, share3))
         
-        assertTrue(reconstructResult is SSSResult.Failure)
-        assertEquals(SSSError.INCOMPATIBLE_SHARES, (reconstructResult as SSSResult.Failure).error)
+        assertEquals(SSSError.INCOMPATIBLE_SHARES, reconstructResult.expectFailure().error)
     }
     
     @Test
@@ -157,8 +150,7 @@ class SecretReconstructorTest {
         
         val reconstructResult = reconstructor.reconstruct(shares, metadata)
         
-        assertTrue(reconstructResult is SSSResult.Success)
-        assertArrayEquals(originalSecret, (reconstructResult as SSSResult.Success).value)
+        assertArrayEquals(originalSecret, reconstructResult.expectSuccess())
     }
     
     @Test
@@ -171,8 +163,7 @@ class SecretReconstructorTest {
         
         val reconstructResult = reconstructor.reconstruct(shares)
         
-        assertTrue(reconstructResult is SSSResult.Success)
-        assertArrayEquals(originalSecret, (reconstructResult as SSSResult.Success).value)
+        assertArrayEquals(originalSecret, reconstructResult.expectSuccess())
     }
     
     @Test
@@ -185,8 +176,7 @@ class SecretReconstructorTest {
         
         val reconstructResult = reconstructor.reconstruct(shares)
         
-        assertTrue(reconstructResult is SSSResult.Success)
-        assertArrayEquals(originalSecret, (reconstructResult as SSSResult.Success).value)
+        assertArrayEquals(originalSecret, reconstructResult.expectSuccess())
     }
     
     @Test
@@ -199,8 +189,7 @@ class SecretReconstructorTest {
         
         val reconstructResult = reconstructor.reconstruct(shares)
         
-        assertTrue(reconstructResult is SSSResult.Success)
-        assertArrayEquals(originalSecret, (reconstructResult as SSSResult.Success).value)
+        assertArrayEquals(originalSecret, reconstructResult.expectSuccess())
     }
     
     @Test
@@ -213,8 +202,7 @@ class SecretReconstructorTest {
         
         val reconstructResult = reconstructor.reconstruct(shares)
         
-        assertTrue(reconstructResult is SSSResult.Success)
-        assertArrayEquals(originalSecret, (reconstructResult as SSSResult.Success).value)
+        assertArrayEquals(originalSecret, reconstructResult.expectSuccess())
     }
     
     @Test
@@ -227,7 +215,6 @@ class SecretReconstructorTest {
         
         val reconstructResult = reconstructor.reconstruct(shares)
         
-        assertTrue(reconstructResult is SSSResult.Success)
-        assertArrayEquals(originalSecret, (reconstructResult as SSSResult.Success).value)
+        assertArrayEquals(originalSecret, reconstructResult.expectSuccess())
     }
 }

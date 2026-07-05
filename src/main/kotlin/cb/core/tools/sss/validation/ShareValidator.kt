@@ -17,6 +17,7 @@
 package cb.core.tools.sss.validation
 
 import cb.core.tools.sss.models.*
+import cb.core.tools.sss.security.SecureMemory
 
 /**
  * Validates shares for integrity and consistency before reconstruction.
@@ -121,7 +122,7 @@ object ShareValidator {
                 )
             }
             
-            if (!share.metadata.secretHash.contentEquals(firstShare.metadata.secretHash)) {
+            if (!SecureMemory.constantTimeEquals(share.metadata.secretHash, firstShare.metadata.secretHash)) {
                 return SSSResult.Failure(
                     SSSError.INCOMPATIBLE_SHARES,
                     "Secret hash mismatch: shares appear to be from different split operations"

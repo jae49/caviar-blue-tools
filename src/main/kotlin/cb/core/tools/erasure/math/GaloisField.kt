@@ -105,58 +105,19 @@ object GaloisField {
         }
     }
     
-    fun multiplyPolynomial(poly1: IntArray, poly2: IntArray): IntArray {
-        val result = IntArray(poly1.size + poly2.size - 1)
-        
-        for (i in poly1.indices) {
-            for (j in poly2.indices) {
-                result[i + j] = add(result[i + j], multiply(poly1[i], poly2[j]))
-            }
-        }
-        
-        return result
-    }
-    
+    /**
+     * Evaluates a polynomial at [x] over GF(256) using Horner's method.
+     *
+     * Coefficients are little-endian: `polynomial[i]` is the coefficient of x^i,
+     * so `polynomial[0]` is the constant term. Horner does one field multiply per
+     * coefficient (half of the naive running-power form), which matters on the SSS
+     * split hot path where this runs `totalShares * secretSize` times per split.
+     */
     fun evaluatePolynomial(polynomial: IntArray, x: Int): Int {
         var result = 0
-        var xPower = 1
-        
-        for (coefficient in polynomial) {
-            result = add(result, multiply(coefficient, xPower))
-            xPower = multiply(xPower, x)
+        for (i in polynomial.indices.reversed()) {
+            result = add(multiply(result, x), polynomial[i])
         }
-        
         return result
-    }
-    
-    fun dividePolynomial(dividend: IntArray, divisor: IntArray): Pair<IntArray, IntArray> {
-        require(divisor.isNotEmpty() && divisor.last() != 0) { "Invalid divisor polynomial" }
-        
-        if (dividend.size < divisor.size) {
-            return Pair(intArrayOf(0), dividend.copyOf())
-        }
-        
-        val quotient = IntArray(dividend.size - divisor.size + 1)
-        val remainder = dividend.copyOf()
-        
-        val leadCoeff = divisor.last()
-        
-        for (i in quotient.indices.reversed()) {
-            val remainderPos = remainder.size - 1 - (quotient.size - 1 - i)
-            if (remainderPos >= 0 && remainder[remainderPos] != 0) {
-                val coeff = divide(remainder[remainderPos], leadCoeff)
-                quotient[i] = coeff
-                
-                for (j in divisor.indices) {
-                    val pos = remainderPos - (divisor.size - 1 - j)
-                    if (pos >= 0) {
-                        remainder[pos] = subtract(remainder[pos], multiply(coeff, divisor[j]))
-                    }
-                }
-            }
-        }
-        
-        val trimmedRemainder = remainder.dropWhile { it == 0 }.toIntArray()
-        return Pair(quotient, if (trimmedRemainder.isEmpty()) intArrayOf(0) else trimmedRemainder)
     }
 }

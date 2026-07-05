@@ -32,23 +32,18 @@ class ErrorRecoveryTest {
         val secret = "Testing share count variations".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val allShares = (splitResult as SSSResult.Success).value.shares
+        val allShares = splitResult.expectSuccess().shares
         
         // Test with exactly k shares
         val minimalShares = allShares.take(3)
         val minimalResult = sss.reconstruct(minimalShares)
-        assertTrue(minimalResult is SSSResult.Success)
-        val minimalReconstruction = (minimalResult as SSSResult.Success).value
+        val minimalReconstruction = minimalResult.expectSuccess()
         
         // Test with k+1, k+2, ..., n shares
         for (shareCount in 4..10) {
             val extraShares = allShares.take(shareCount)
             val extraResult = sss.reconstruct(extraShares)
-            assertTrue(extraResult is SSSResult.Success)
-            
-            val extraReconstruction = (extraResult as SSSResult.Success).value
+            val extraReconstruction = extraResult.expectSuccess()
             assertArrayEquals(minimalReconstruction, extraReconstruction,
                 "Reconstruction with $shareCount shares doesn't match minimal reconstruction")
         }
@@ -60,9 +55,7 @@ class ErrorRecoveryTest {
         val secret = "Order independence test".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         
         // Different orderings to test
         val orderings = listOf(
@@ -75,15 +68,12 @@ class ErrorRecoveryTest {
         )
         
         val referenceResult = sss.reconstruct(shares.take(4))
-        assertTrue(referenceResult is SSSResult.Success)
-        val reference = (referenceResult as SSSResult.Success).value
+        val reference = referenceResult.expectSuccess()
         
         for (ordering in orderings) {
             val orderedShares = ordering.map { shares[it] }
             val result = sss.reconstruct(orderedShares)
-            assertTrue(result is SSSResult.Success)
-            
-            val reconstructed = (result as SSSResult.Success).value
+            val reconstructed = result.expectSuccess()
             assertArrayEquals(reference, reconstructed,
                 "Order ${ordering.joinToString(",")} produced different result")
         }
@@ -100,9 +90,7 @@ class ErrorRecoveryTest {
         for (config in configs) {
             val secret = "Insufficient shares test".toByteArray()
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             
             // Test with k-1, k-2, ..., 1, 0 shares
             for (shareCount in (config.threshold - 1) downTo 0) {
@@ -111,8 +99,7 @@ class ErrorRecoveryTest {
                 assertFalse(result is SSSResult.Success,
                     "Reconstruction should fail with $shareCount shares (need ${config.threshold})")
                 
-                assertTrue(result is SSSResult.Failure)
-                val error = result as SSSResult.Failure
+                val error = result.expectFailure()
                 assertTrue(error.message.contains("insufficient", ignoreCase = true) ||
                           error.message.contains("require", ignoreCase = true))
             }
@@ -125,9 +112,7 @@ class ErrorRecoveryTest {
         val secret = "Corruption recovery test".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares.toMutableList()
+        val shares = splitResult.expectSuccess().shares.toMutableList()
         
         // Corrupt 2 shares (still have 5 good ones, need only 3)
         shares[1] = shares[1].copy(
@@ -152,9 +137,7 @@ class ErrorRecoveryTest {
         for (indices in goodCombinations) {
             val selectedShares = indices.map { shares[it] }
             val result = sss.reconstruct(selectedShares)
-            assertTrue(result is SSSResult.Success)
-            
-            val reconstructed = (result as SSSResult.Success).value
+            val reconstructed = result.expectSuccess()
             assertArrayEquals(secret, reconstructed)
         }
     }
@@ -165,8 +148,7 @@ class ErrorRecoveryTest {
         val result = sss.reconstruct(emptyShares)
         assertFalse(result is SSSResult.Success)
         
-        assertTrue(result is SSSResult.Failure)
-        val error = result as SSSResult.Failure
+        val error = result.expectFailure()
         assertTrue(error.message.contains("Insufficient", ignoreCase = true))
     }
     
@@ -176,9 +158,7 @@ class ErrorRecoveryTest {
         val secret = "Invalid share handling".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares.toMutableList()
+        val shares = splitResult.expectSuccess().shares.toMutableList()
         
         // Test with shares that have invalid configurations
         // We can't create shares with invalid indices due to constructor validation,
@@ -205,9 +185,7 @@ class ErrorRecoveryTest {
         val secret = "Exhaustive subset test".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         
         // Generate all possible 3-combinations from 6 shares
         val combinations = generateCombinations(6, 3)
@@ -216,9 +194,7 @@ class ErrorRecoveryTest {
         for (indices in combinations) {
             val subset = indices.map { shares[it] }
             val result = sss.reconstruct(subset)
-            assertTrue(result is SSSResult.Success)
-            
-            val reconstructed = (result as SSSResult.Success).value
+            val reconstructed = result.expectSuccess()
             assertArrayEquals(secret, reconstructed)
             successCount++
         }
@@ -233,9 +209,7 @@ class ErrorRecoveryTest {
         val secret = "Mixed share validation".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         
         // Create a mix of valid and invalid shares
         val mixedShares = listOf(
@@ -249,9 +223,7 @@ class ErrorRecoveryTest {
         // Should succeed if we pick the right 3 shares
         val validSubset = listOf(mixedShares[0], mixedShares[1], mixedShares[3])
         val validResult = sss.reconstruct(validSubset)
-        assertTrue(validResult is SSSResult.Success)
-        
-        val reconstructed = (validResult as SSSResult.Success).value
+        val reconstructed = validResult.expectSuccess()
         assertArrayEquals(secret, reconstructed)
         
         // Should fail if we include the corrupted share
@@ -266,9 +238,7 @@ class ErrorRecoveryTest {
         val secret = "Progressive reconstruction".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         val progressiveShares = mutableListOf<SecretShare>()
         
         // Add shares one by one
@@ -301,11 +271,8 @@ class ErrorRecoveryTest {
         val splitResult1 = sss.split(secret1, config1)
         val splitResult2 = sss.split(secret2, config2)
         
-        assertTrue(splitResult1 is SSSResult.Success)
-        assertTrue(splitResult2 is SSSResult.Success)
-        
-        val shares1 = (splitResult1 as SSSResult.Success).value.shares
-        val shares2 = (splitResult2 as SSSResult.Success).value.shares
+        val shares1 = splitResult1.expectSuccess().shares
+        val shares2 = splitResult2.expectSuccess().shares
         
         // Try to mix shares from different configurations
         val mixedShares = listOf(shares1[0], shares1[1], shares2[0])

@@ -28,41 +28,41 @@ class StreamingDecoder {
     
     fun decodeStream(shardFlow: Flow<List<Shard>>): Flow<ByteArray> = flow {
         val chunkMap = mutableMapOf<Int, MutableList<Shard>>()
-        var processedChunks = mutableSetOf<Int>()
-        
+        // Emit chunks strictly in order. Only chunk [nextChunkToEmit] is examined per
+        // batch (not a full rescan of everything accumulated), and emitted chunks are
+        // removed from the map so memory is bounded by the out-of-order window.
+        var nextChunkToEmit = 0
+
         shardFlow.collect { shards ->
             for (shard in shards) {
                 val chunkIndex = shard.metadata.chunkIndex ?: 0
                 chunkMap.getOrPut(chunkIndex) { mutableListOf() }.add(shard)
             }
-            
-            val completableChunks = chunkMap.filterKeys { it !in processedChunks }
-                .filter { (_, shards) -> 
-                    val config = shards.firstOrNull()?.metadata?.config
-                    config != null && decoder.canReconstruct(shards, config)
-                }
-            
-            for ((chunkIndex, chunkShards) in completableChunks.toList().sortedBy { it.first }) {
-                val result = decoder.decode(chunkShards)
-                when (result) {
+
+            // Drain as many consecutive completed chunks as are ready.
+            while (true) {
+                val chunkShards = chunkMap[nextChunkToEmit] ?: break
+                val config = chunkShards.firstOrNull()?.metadata?.config ?: break
+                if (!decoder.canReconstruct(chunkShards, config)) break
+
+                when (val result = decoder.decode(chunkShards)) {
                     is ReconstructionResult.Success -> {
                         emit(result.data)
-                        processedChunks.add(chunkIndex)
-                        chunkMap.remove(chunkIndex)
+                        chunkMap.remove(nextChunkToEmit)
+                        nextChunkToEmit++
                     }
                     is ReconstructionResult.Failure -> {
                         throw ReconstructionException(
-                            "Failed to reconstruct chunk $chunkIndex: ${result.error}",
+                            "Failed to reconstruct chunk $nextChunkToEmit: ${result.error}",
                             result.error
                         )
                     }
-                    is ReconstructionResult.Partial -> {
-                        // Keep collecting more shards for this chunk
-                    }
+                    // Not enough valid shards yet — wait for more before advancing.
+                    is ReconstructionResult.Partial -> break
                 }
             }
         }
-        
+
         if (chunkMap.isNotEmpty()) {
             val unprocessedChunks = chunkMap.keys.sorted().joinToString(", ")
             throw ReconstructionException(

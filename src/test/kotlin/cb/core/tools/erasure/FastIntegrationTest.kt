@@ -52,10 +52,33 @@ class FastIntegrationTest {
         val result2 = decoder.decode(minShards)
         assertTrue(result2 is ReconstructionResult.Success)
         assertArrayEquals(originalData, (result2 as ReconstructionResult.Success).data)
-        
-        // Note: The polynomial algorithm has limitations with certain shard combinations
-        // For comprehensive testing of all k-out-of-n combinations, use systematic algorithm
-        // Test 3 removed as it tests patterns that polynomial algorithm cannot handle
+
+        // Test 3: EVERY 4-of-6 combination reconstructs. The systematic Cauchy/MDS
+        // generator guarantees any-k-of-n recovery (this assertion was removed when the
+        // now-deleted polynomial path could not handle some combinations).
+        val indices = allShards.indices.toList()
+        for (combo in indices.combinations(config.dataShards)) {
+            val subset = combo.map { allShards[it] }
+            val result3 = decoder.decode(subset)
+            assertTrue(result3 is ReconstructionResult.Success,
+                "Reconstruction failed for shard combination $combo")
+            assertArrayEquals(originalData, (result3 as ReconstructionResult.Success).data,
+                "Data mismatch for shard combination $combo")
+        }
+    }
+
+    /** All size-[k] index combinations of this list, order-independent. */
+    private fun <T> List<T>.combinations(k: Int): List<List<T>> {
+        if (k == 0) return listOf(emptyList())
+        if (k > size) return emptyList()
+        val result = mutableListOf<List<T>>()
+        for (i in indices) {
+            val head = this[i]
+            for (tail in subList(i + 1, size).combinations(k - 1)) {
+                result.add(listOf(head) + tail)
+            }
+        }
+        return result
     }
     
     @Test

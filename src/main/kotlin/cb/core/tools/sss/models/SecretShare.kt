@@ -16,8 +16,8 @@
 
 package cb.core.tools.sss.models
 
+import cb.core.tools.sss.security.SecureMemory
 import java.security.MessageDigest
-import java.time.Instant
 import java.util.Base64
 
 /**
@@ -62,7 +62,7 @@ data class SecretShare(
      */
     fun verifyIntegrity(): Boolean {
         val expectedHash = computeDataHash(index, data, metadata)
-        return dataHash.contentEquals(expectedHash)
+        return SecureMemory.constantTimeEquals(dataHash, expectedHash)
     }
 
     /**
@@ -135,11 +135,13 @@ data class SecretShare(
 
     companion object {
         const val SHARE_HEADER = "SSS"
-        const val SHARE_VERSION = "2.0"  // Updated for integrity checking
+        const val SHARE_VERSION = "3.0"  // Random-salt commitment (no secret hash in shares)
+        const val SHARE_VERSION_V2 = "2.0"  // Integrity hash; secretHash = SHA-256(secret)
         const val SHARE_VERSION_LEGACY = "1.0"
+        // Versions readable by the modern (5-field) share format.
+        private val SUPPORTED_VERSIONS = setOf(SHARE_VERSION, SHARE_VERSION_V2)
         private val SHARE_REGEX = Regex("^${SHARE_HEADER}_([^_]+)_([0-9]+)_([^_]+)_([^_]+)_(.*)$")
         private val SHARE_REGEX_LEGACY = Regex("^${SHARE_HEADER}_([^_]+)_([0-9]+)_([^_]+)_(.+)$")
-        private val digest = MessageDigest.getInstance("SHA-256")
 
         /**
          * Computes SHA-256 hash of share data including index and metadata.
@@ -155,6 +157,9 @@ data class SecretShare(
          * @return 32-byte SHA-256 hash
          */
         fun computeDataHash(index: Int, data: ByteArray, metadata: ShareMetadata): ByteArray {
+            // A local MessageDigest per call: MessageDigest is stateful and not
+            // thread-safe, so a shared instance corrupts hashes under concurrency.
+            val digest = MessageDigest.getInstance("SHA-256")
             digest.update(index.toString().toByteArray())
             digest.update(data)
             digest.update(metadata.shareSetId.toByteArray())
@@ -181,9 +186,9 @@ data class SecretShare(
                 val metadataStr = groupValues[3]
                 val dataStr = groupValues[4]
                 val hashStr = if (groupValues.size > 5) groupValues[5] else ""
-                
-                require(version == SHARE_VERSION) { 
-                    "Unsupported share version: $version" 
+
+                require(version in SUPPORTED_VERSIONS) {
+                    "Unsupported share version: $version"
                 }
 
                 val index = indexStr.toIntOrNull() 

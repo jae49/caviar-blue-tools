@@ -17,6 +17,7 @@
 package cb.core.tools.sss.crypto
 
 import cb.core.tools.sss.models.SSSConfig
+import cb.core.tools.sss.security.SecureMemory
 
 /**
  * Generates cryptographically secure polynomials for Shamir Secret Sharing.
@@ -63,8 +64,31 @@ class PolynomialGenerator(
      * @return List of coefficient arrays, one per secret byte
      */
     fun generateCoefficientsForSecret(secretBytes: ByteArray, config: SSSConfig): List<IntArray> {
-        return secretBytes.map { byte ->
-            generateCoefficients(byte, config)
+        val threshold = config.threshold
+        val randomPerByte = threshold - 1
+
+        // Draw all random coefficients in a single bulk call instead of
+        // secretSize * (threshold - 1) individual SecureRandom.nextInt(256) draws.
+        val randomBytes = if (randomPerByte > 0) {
+            randomGenerator.nextBytes(secretBytes.size * randomPerByte)
+        } else {
+            ByteArray(0)
+        }
+
+        return try {
+            List(secretBytes.size) { byteIndex ->
+                val coefficients = IntArray(threshold)
+                // The constant term is the secret byte.
+                coefficients[0] = secretBytes[byteIndex].toInt() and 0xFF
+                val base = byteIndex * randomPerByte
+                for (i in 1 until threshold) {
+                    coefficients[i] = randomBytes[base + (i - 1)].toInt() and 0xFF
+                }
+                coefficients
+            }
+        } finally {
+            // The bulk buffer held raw coefficients; clear it once copied out.
+            SecureMemory.clear(randomBytes)
         }
     }
     

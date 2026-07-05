@@ -31,15 +31,14 @@ dependencies {
     testImplementation(libs.junit)
     testRuntimeOnly(libs.junit.platform.launcher)
 
-    // SQLite JDBC driver for settings system tests
-    testImplementation(libs.sqlite)
-
 }
 
 tasks.test {
     useJUnitPlatform {
         excludeTags("slow")
     }
+    // Fan fast tests across forked JVMs to use available cores.
+    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
     testLogging {
         events("passed", "skipped", "failed")
     }
@@ -76,13 +75,13 @@ tasks.dokkaHtml {
             reportUndocumented.set(true)
             skipEmptyPackages.set(true)
             
-            // Link to JDK documentation
-            jdkVersion.set(17)
-            
+            // Link to JDK documentation (aligned with the JDK 25 toolchain)
+            jdkVersion.set(25)
+
             // Source links
             sourceLink {
                 localDirectory.set(file("src/main/kotlin"))
-                remoteUrl.set(uri("https://github.com/your-org/caviar-blue-tools/tree/main/src/main/kotlin").toURL())
+                remoteUrl.set(uri("https://github.com/jae49/caviar-blue-tools/tree/main/src/main/kotlin").toURL())
                 remoteLineSuffix.set("#L")
             }
         }

@@ -21,15 +21,6 @@ Cryptographically secure secret splitting and reconstruction:
 - **Secure memory handling**: Multi-pass clearing of sensitive data
 - **Flexible size support**: Secrets up to 1024 bytes, up to 128 shares
 
-### Application Settings System
-Database-backed configuration management with type-safe APIs:
-- **Application metadata**: Store app name, version, and schema version
-- **Runtime properties**: Add/retrieve/delete settings with automatic type conversion
-- **Multiple data types**: String, Int, Long, Double, Boolean, and JSON support
-- **Generic SQL**: Compatible with PostgreSQL, SQLite, and SQL Server
-- **Type safety**: Shields developers from manual type conversions
-- **Transaction support**: Atomic operations with automatic rollback
-
 ## Installation
 
 Add to your Gradle dependencies:
@@ -96,34 +87,6 @@ val shares = sss.splitString(secret, config).getOrThrow()
 // Later: collect any 3 shares to reconstruct
 val collectedShares = shares.take(3)
 val reconstructed = sss.reconstructString(collectedShares).getOrThrow()
-```
-
-### Application Settings System
-
-```kotlin
-import cb.core.tools.settings.ApplicationSettingsManager
-import cb.core.tools.settings.database.SimpleConnectionWrapper
-
-// Setup database connection
-val connection = DriverManager.getConnection("jdbc:sqlite:settings.db")
-val settingsManager = ApplicationSettingsManager(SimpleConnectionWrapper(connection))
-
-// Initialize schema
-settingsManager.initializeSchema()
-
-// Register application
-settingsManager.registerApplication("MyApp", "1.0.0", "1.0")
-
-// Store typed settings
-settingsManager.setString("app.name", "My Application")
-settingsManager.setInt("max.connections", 100)
-settingsManager.setBoolean("debug.enabled", true)
-settingsManager.setJson("db.config", """{"host":"localhost","port":5432}""")
-
-// Retrieve with type safety and defaults
-val appName = settingsManager.getString("app.name").getOrNull()
-val maxConn = settingsManager.getInt("max.connections", 50).getOrNull() ?: 50
-val debugMode = settingsManager.getBoolean("debug.enabled", false).getOrNull() ?: false
 ```
 
 ## Advanced Features
@@ -203,7 +166,6 @@ gradle test slowTests
 - [Shamir Secret Sharing Usage Guide](docs/sss_usage_guide.md)
 - [SSS Security Guide](docs/sss_security_guide.md)
 - [SSS Integration Examples](docs/sss_integration_examples.md)
-- [Application Settings Usage Guide](docs/settings-usage-guide.md)
 
 ## Requirements
 

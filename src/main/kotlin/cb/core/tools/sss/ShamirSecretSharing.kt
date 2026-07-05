@@ -60,8 +60,20 @@ class ShamirSecretSharing(
         val secretCopy = SecureMemory.defensiveCopy(secret)
         
         return try {
-            splitter.split(secretCopy, config).map { splitResult ->
-                SplitResult(splitResult.shares, splitResult.metadata)
+            when (val result = splitter.split(secretCopy, config)) {
+                is SSSResult.Success ->
+                    SSSResult.Success(SplitResult(result.value.shares, result.value.metadata))
+                // Sanitize splitter failures too: their raw messages embed the
+                // secret length and configuration, which the reconstruct path
+                // already scrubs but the split path previously leaked.
+                is SSSResult.Failure -> SSSResult.Failure(
+                    result.error,
+                    SecureErrorHandler.sanitizeError(result.cause ?: Exception(), categoryFor(result.error))
+                )
+                is SSSResult.PartialReconstruction -> SSSResult.Failure(
+                    SSSError.VALIDATION_FAILED,
+                    SecureErrorHandler.sanitizeError(Exception(), SecureErrorHandler.ErrorCategory.OPERATION_FAILED)
+                )
             }
         } catch (e: Exception) {
             // Handle unexpected exceptions securely
@@ -200,7 +212,21 @@ class ShamirSecretSharing(
         
         return SSSResult.Success(Unit)
     }
-    
+
+    /**
+     * Maps a structured [SSSError] to the corresponding [SecureErrorHandler.ErrorCategory]
+     * so that sanitized, non-leaking messages can be produced for split-path failures.
+     */
+    private fun categoryFor(error: SSSError): SecureErrorHandler.ErrorCategory = when (error) {
+        SSSError.INVALID_CONFIG -> SecureErrorHandler.ErrorCategory.INVALID_CONFIGURATION
+        SSSError.INVALID_SECRET -> SecureErrorHandler.ErrorCategory.VALIDATION_FAILED
+        SSSError.INVALID_SHARE -> SecureErrorHandler.ErrorCategory.INVALID_SHARE_FORMAT
+        SSSError.INSUFFICIENT_SHARES -> SecureErrorHandler.ErrorCategory.INSUFFICIENT_SHARES
+        SSSError.INCOMPATIBLE_SHARES -> SecureErrorHandler.ErrorCategory.INCOMPATIBLE_SHARES
+        SSSError.VALIDATION_FAILED -> SecureErrorHandler.ErrorCategory.VALIDATION_FAILED
+        else -> SecureErrorHandler.ErrorCategory.OPERATION_FAILED
+    }
+
     /**
      * Result of a split operation containing shares and metadata.
      */

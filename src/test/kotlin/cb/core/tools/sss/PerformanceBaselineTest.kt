@@ -78,8 +78,7 @@ class PerformanceBaselineTest {
         for (size in sizes) {
             val secret = ByteArray(size) { (it % 256).toByte() }
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            val shares = (splitResult as SSSResult.Success).value.shares.take(config.threshold)
+            val shares = splitResult.expectSuccess().shares.take(config.threshold)
             
             // Warmup
             repeat(10) {
@@ -148,8 +147,7 @@ class PerformanceBaselineTest {
             
             // Measure reconstruct
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            val shares = (splitResult as SSSResult.Success).value.shares.take(config.threshold)
+            val shares = splitResult.expectSuccess().shares.take(config.threshold)
             
             val reconstructTimes = mutableListOf<Long>()
             repeat(iterations) {
@@ -180,17 +178,16 @@ class PerformanceBaselineTest {
         for (size in sizes) {
             val secret = ByteArray(size) { (it % 256).toByte() }
             
-            // Force GC before measurement
+            // Hint GC before measurement (no sleep — a fixed pause neither guarantees
+            // collection nor belongs in a timed benchmark).
             System.gc()
-            Thread.sleep(100)
-            
+
             val runtime = Runtime.getRuntime()
             val beforeMemory = runtime.totalMemory() - runtime.freeMemory()
             
             // Perform operations
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             
             val afterSplitMemory = runtime.totalMemory() - runtime.freeMemory()
             
@@ -231,8 +228,7 @@ class PerformanceBaselineTest {
             repeat(iterations) {
                 val time = measureNanoTime {
                     val splitResult = sss.split(secret, config)
-                    assertTrue(splitResult is SSSResult.Success)
-                    val shares = (splitResult as SSSResult.Success).value.shares
+                    val shares = splitResult.expectSuccess().shares
                     val reconstructResult = sss.reconstruct(shares.take(config.threshold))
                     assertTrue(reconstructResult is SSSResult.Success)
                 }

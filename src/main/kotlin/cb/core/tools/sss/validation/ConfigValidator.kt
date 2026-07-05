@@ -200,30 +200,4 @@ object ConfigValidator {
 
         return SSSResult.success(config)
     }
-
-    /**
-     * Performs comprehensive validation for a configuration.
-     * 
-     * Re-validates all configuration constraints and security parameters.
-     * This is redundant with SSSConfig's init validation but provides
-     * a Result-based API for consistency.
-     * 
-     * @param config The configuration to validate
-     * @return Success with validated config or Failure with validation errors
-     */
-    fun validate(config: SSSConfig): SSSResult<SSSConfig> {
-        // This validation is already done in the SSSConfig init block,
-        // but we can add additional runtime checks here
-        return try {
-            // Force re-validation by creating a new instance
-            val validated = config.copy()
-            validateSecurityParameters(validated)
-        } catch (e: IllegalArgumentException) {
-            SSSResult.failure(
-                SSSError.INVALID_CONFIG,
-                e.message ?: "Invalid configuration",
-                e
-            )
-        }
-    }
 }

@@ -158,17 +158,31 @@ val subset = shares.take(2)
 // Cannot determine if secret is "SuperSecret123" or "TotallyDifferent"
 ```
 
+> **v3 format — no secret-derived data in shares.** Earlier versions embedded
+> `SHA-256(original secret)` in every share's metadata. That broke the guarantee
+> above: a holder of a *single* share could brute-force or confirm guesses of a
+> low-entropy secret (a PIN, password, or short key) offline by comparing hashes.
+> From v3, that field is a **commitment to a fresh random salt**
+> (`SHA-256(random 32-byte salt)`), generated per split. It is independent of the
+> secret, so it leaks nothing, while still giving every share of one split the same
+> matching tag. v1/v2 shares (which carry the secret hash) remain readable.
+
 ### Verifiable Secret Sharing
 
 Each share includes:
-- **Data Hash**: SHA-256(index || data || shareSetId)
-- **Secret Hash**: SHA-256(original secret)
-- **Share Set ID**: Unique identifier for the split operation
+- **Data Hash**: SHA-256(index || data || shareSetId) — per-share integrity
+- **Commitment**: SHA-256(random per-split salt) — a secret-independent matching tag
+  (v1/v2 shares carry SHA-256 of the secret here instead)
+- **Share Set ID**: Unique, cryptographically random identifier for the split operation
 
 This enables:
-1. Detection of any bit-level corruption
-2. Verification that shares belong together
-3. Validation of successful reconstruction
+1. Detection of any bit-level corruption (via the per-share data hash)
+2. Verification that shares belong together (matching commitment + share-set ID)
+
+Note: because no secret-derived value is stored, reconstruction is not verified
+against a hash of the secret. That check is unnecessary — the per-share data hash
+already guarantees each contributing share is intact, and the MDS interpolation then
+reconstructs the unique secret determined by those shares.
 
 ### Secure Randomness
 

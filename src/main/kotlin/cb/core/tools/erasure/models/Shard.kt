@@ -49,6 +49,9 @@ data class ShardMetadata(
     val originalSize: Long,
     val config: EncodingConfig,
     val checksum: String,
-    val timestamp: Long = System.currentTimeMillis(),
     val chunkIndex: Int? = null
-)
+) {
+    // Excluded from the data-class equals/hashCode so that encoding the same data
+    // twice yields equal shards (dedup/caching keyed on shard equality relies on this).
+    val timestamp: Long = System.currentTimeMillis()
+}

@@ -46,11 +46,8 @@ class CryptographicPropertyTest {
             val splitResult1 = sss.split(secret1, config)
             val splitResult2 = sss.split(secret2, config)
             
-            assertTrue(splitResult1 is SSSResult.Success)
-            assertTrue(splitResult2 is SSSResult.Success)
-            
-            val shares1 = (splitResult1 as SSSResult.Success).value.shares
-            val shares2 = (splitResult2 as SSSResult.Success).value.shares
+            val shares1 = splitResult1.expectSuccess().shares
+            val shares2 = splitResult2.expectSuccess().shares
             
             // With k-1 shares, we cannot distinguish between the two secrets
             val insufficientShares1 = shares1.take(config.threshold - 1)
@@ -83,9 +80,7 @@ class CryptographicPropertyTest {
         repeat(numTrials) {
             val secret = randomGen.nextBytes(50)
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             shares.forEach { share ->
                 share.data.forEach { byte ->
                     buckets[byte.toInt() and 0xFF]++
@@ -118,8 +113,7 @@ class CryptographicPropertyTest {
         // Split the same secret multiple times
         val splits = (1..10).map {
             val result = sss.split(secret, config)
-            assertTrue(result is SSSResult.Success)
-            (result as SSSResult.Success).value.shares
+            result.expectSuccess().shares
         }
         
         // Check that shares are different between splits
@@ -141,8 +135,7 @@ class CryptographicPropertyTest {
         // But all should reconstruct to the same secret
         splits.forEach { shares ->
             val reconstructResult = sss.reconstruct(shares.take(config.threshold))
-            assertTrue(reconstructResult is SSSResult.Success)
-            assertArrayEquals(secret, (reconstructResult as SSSResult.Success).value)
+            assertArrayEquals(secret, reconstructResult.expectSuccess())
         }
     }
     
@@ -206,11 +199,8 @@ class CryptographicPropertyTest {
         val splitResult1 = sss.split(secret1, config)
         val splitResult2 = sss.split(secret2, config)
         
-        assertTrue(splitResult1 is SSSResult.Success)
-        assertTrue(splitResult2 is SSSResult.Success)
-        
-        val shares1 = (splitResult1 as SSSResult.Success).value.shares
-        val shares2 = (splitResult2 as SSSResult.Success).value.shares
+        val shares1 = splitResult1.expectSuccess().shares
+        val shares2 = splitResult2.expectSuccess().shares
         
         // With fewer than k shares, the relationship between secrets should not be apparent
         val subset1 = shares1.take(4) // k-1 shares
@@ -240,16 +230,13 @@ class CryptographicPropertyTest {
         val secret = "Deterministic reconstruction".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         val shareSubset = shares.take(3)
         
         // Reconstruct multiple times with same shares
         val reconstructions = (1..10).map {
             val result = sss.reconstruct(shareSubset)
-            assertTrue(result is SSSResult.Success)
-            (result as SSSResult.Success).value
+            result.expectSuccess()
         }
         
         // All reconstructions should be identical
@@ -272,9 +259,7 @@ class CryptographicPropertyTest {
         // For each secret, verify that share values at each index don't correlate with secret
         secrets.forEach { secret ->
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             
             // The share values should not have obvious correlation with the secret bytes
             shares.forEach { share ->
@@ -290,9 +275,7 @@ class CryptographicPropertyTest {
         val secret = "Additive combination test".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         
         // Try various additive combinations of k-1 shares
         val combinations = listOf(

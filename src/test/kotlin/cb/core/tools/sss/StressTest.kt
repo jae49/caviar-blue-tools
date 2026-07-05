@@ -41,13 +41,9 @@ class StressTest {
         
         repeat(iterations) {
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             val reconstructResult = sss.reconstruct(shares.take(config.threshold))
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
             successCount++
         }
@@ -82,8 +78,7 @@ class StressTest {
             
             // Verify reconstruction works
             val reconstructResult = sss.reconstruct(shares.take(config.threshold))
-            assertTrue(reconstructResult is SSSResult.Success)
-            assertArrayEquals(secrets[index], (reconstructResult as SSSResult.Success).value)
+            assertArrayEquals(secrets[index], reconstructResult.expectSuccess())
         }
     }
     
@@ -96,8 +91,7 @@ class StressTest {
         val sharesSets = (0 until concurrentOps).map { i ->
             val secret = "Concurrent reconstruction test #$i".toByteArray()
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            (splitResult as SSSResult.Success).value.shares to secret
+            splitResult.expectSuccess().shares to secret
         }
         
         // Concurrently reconstruct all
@@ -109,8 +103,7 @@ class StressTest {
         
         // Verify all reconstructions succeeded and match
         results.forEach { (result, originalSecret) ->
-            assertTrue(result is SSSResult.Success)
-            val reconstructed = (result as SSSResult.Success).value
+            val reconstructed = result.expectSuccess()
             assertArrayEquals(originalSecret, reconstructed)
         }
     }
@@ -127,9 +120,7 @@ class StressTest {
             val startTime = System.currentTimeMillis()
             
             val splitResult = sss.split(secret, maxConfig)
-            assertTrue(splitResult is SSSResult.Success)
-            
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             assertEquals(128, shares.size)
             
             val splitTime = System.currentTimeMillis() - startTime
@@ -137,11 +128,9 @@ class StressTest {
             // Test reconstruction with minimum shares
             val reconstructStartTime = System.currentTimeMillis()
             val reconstructResult = sss.reconstruct(shares.take(64))
-            assertTrue(reconstructResult is SSSResult.Success)
-            
             val reconstructTime = System.currentTimeMillis() - reconstructStartTime
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
             
             println("Secret size: ${"%4d".format(size)} bytes | " +
@@ -165,8 +154,7 @@ class StressTest {
         repeat(numSecrets) { i ->
             val secret = ByteArray(secretSize) { ((it + i) % 256).toByte() }
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            allShares.add((splitResult as SSSResult.Success).value.shares)
+            allShares.add(splitResult.expectSuccess().shares)
         }
         
         val afterSplitMemory = runtime.totalMemory() - runtime.freeMemory()
@@ -196,15 +184,11 @@ class StressTest {
             val config = SSSConfig(threshold, totalShares)
             
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             
             // Test reconstruction with exactly threshold shares
             val reconstructResult = sss.reconstruct(shares.take(threshold))
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
             
             if (threshold % 5 == 0 || threshold == totalShares) {
@@ -220,9 +204,7 @@ class StressTest {
         val iterations = 100
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         var successCount = 0
         
         // Test many different permutations of shares
@@ -235,9 +217,7 @@ class StressTest {
             val selectedShares = indices.take(config.threshold).map { shares[it] }
             
             val reconstructResult = sss.reconstruct(selectedShares)
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
             successCount++
         }
@@ -253,17 +233,13 @@ class StressTest {
         val iterations = 500
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares.take(config.threshold)
+        val shares = splitResult.expectSuccess().shares.take(config.threshold)
         
         // Repeatedly reconstruct from the same shares
         val startTime = System.currentTimeMillis()
         repeat(iterations) {
             val reconstructResult = sss.reconstruct(shares)
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
         }
         

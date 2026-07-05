@@ -38,13 +38,9 @@ class EdgeCaseSecretTest {
             for (config in configs) {
                 val secret = ByteArray(size) { 0 }
                 val splitResult = sss.split(secret, config)
-                assertTrue(splitResult is SSSResult.Success)
-                
-                val shares = (splitResult as SSSResult.Success).value.shares
+                val shares = splitResult.expectSuccess().shares
                 val reconstructResult = sss.reconstruct(shares.take(config.threshold))
-                assertTrue(reconstructResult is SSSResult.Success)
-                
-                val reconstructed = (reconstructResult as SSSResult.Success).value
+                val reconstructed = reconstructResult.expectSuccess()
                 assertArrayEquals(secret, reconstructed)
             }
         }
@@ -63,13 +59,9 @@ class EdgeCaseSecretTest {
             for (config in configs) {
                 val secret = ByteArray(size) { 0xFF.toByte() }
                 val splitResult = sss.split(secret, config)
-                assertTrue(splitResult is SSSResult.Success)
-                
-                val shares = (splitResult as SSSResult.Success).value.shares
+                val shares = splitResult.expectSuccess().shares
                 val reconstructResult = sss.reconstruct(shares.take(config.threshold))
-                assertTrue(reconstructResult is SSSResult.Success)
-                
-                val reconstructed = (reconstructResult as SSSResult.Success).value
+                val reconstructed = reconstructResult.expectSuccess()
                 assertArrayEquals(secret, reconstructed)
             }
         }
@@ -88,13 +80,9 @@ class EdgeCaseSecretTest {
         for (pattern in patterns) {
             val secret = ByteArray(256) { pattern[it % pattern.size] }
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             val reconstructResult = sss.reconstruct(shares.take(config.threshold))
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
         }
     }
@@ -107,13 +95,9 @@ class EdgeCaseSecretTest {
         for (size in sizes) {
             val secret = ByteArray(size) { (it % 256).toByte() }
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             val reconstructResult = sss.reconstruct(shares.take(config.threshold))
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
         }
     }
@@ -133,13 +117,9 @@ class EdgeCaseSecretTest {
         for (pattern in patterns) {
             val secret = ByteArray(100) { pattern }
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             val reconstructResult = sss.reconstruct(shares.take(config.threshold))
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
         }
     }
@@ -151,13 +131,9 @@ class EdgeCaseSecretTest {
         // Create secret with all possible byte values
         val secret = ByteArray(256) { it.toByte() }
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         val reconstructResult = sss.reconstruct(shares.take(config.threshold))
-        assertTrue(reconstructResult is SSSResult.Success)
-        
-        val reconstructed = (reconstructResult as SSSResult.Success).value
+        val reconstructed = reconstructResult.expectSuccess()
         assertArrayEquals(secret, reconstructed)
     }
     
@@ -180,13 +156,9 @@ class EdgeCaseSecretTest {
             }
             
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             val reconstructResult = sss.reconstruct(shares.take(config.threshold))
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
         }
     }
@@ -203,13 +175,9 @@ class EdgeCaseSecretTest {
             }
             
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             val reconstructResult = sss.reconstruct(shares.take(config.threshold))
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
         }
     }
@@ -229,13 +197,9 @@ class EdgeCaseSecretTest {
         for (text in textPatterns) {
             val secret = text.toByteArray()
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             val reconstructResult = sss.reconstruct(shares.take(config.threshold))
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
             assertEquals(text, String(reconstructed))
         }

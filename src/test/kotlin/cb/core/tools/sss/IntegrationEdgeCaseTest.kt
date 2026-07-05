@@ -42,13 +42,9 @@ class IntegrationEdgeCaseTest {
         
         for (secret in edgeCaseSecrets) {
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             val reconstructResult = sss.reconstruct(shares.take(config.threshold))
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
         }
     }
@@ -67,9 +63,7 @@ class IntegrationEdgeCaseTest {
         
         for (secret in boundarySecrets) {
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             
             // Verify all shares have valid field values
             shares.forEach { share ->
@@ -80,9 +74,7 @@ class IntegrationEdgeCaseTest {
             }
             
             val reconstructResult = sss.reconstruct(shares.take(config.threshold))
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
         }
     }
@@ -102,9 +94,7 @@ class IntegrationEdgeCaseTest {
         }
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         
         // Test reconstruction with different share combinations
         // Some combinations might create near-singular matrices
@@ -133,9 +123,7 @@ class IntegrationEdgeCaseTest {
         val secret = "GF property test".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         
         // Verify field properties for share operations
         for (i in 0 until shares[0].data.size) {
@@ -196,19 +184,15 @@ class IntegrationEdgeCaseTest {
         
         for (pattern in patterns) {
             val splitResult = sss.split(pattern, config)
-            assertTrue(splitResult is SSSResult.Success)
-            
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             
             // Test with minimum shares
             val minResult = sss.reconstruct(shares.take(config.threshold))
-            assertTrue(minResult is SSSResult.Success)
-            assertArrayEquals(pattern, (minResult as SSSResult.Success).value)
+            assertArrayEquals(pattern, minResult.expectSuccess())
             
             // Test with all shares
             val allResult = sss.reconstruct(shares)
-            assertTrue(allResult is SSSResult.Success)
-            assertArrayEquals(pattern, (allResult as SSSResult.Success).value)
+            assertArrayEquals(pattern, allResult.expectSuccess())
         }
     }
     
@@ -219,9 +203,7 @@ class IntegrationEdgeCaseTest {
         val secret = "Extreme indices test".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares
+        val shares = splitResult.expectSuccess().shares
         
         // Verify indices are correctly assigned
         shares.forEachIndexed { index, share ->
@@ -239,9 +221,7 @@ class IntegrationEdgeCaseTest {
         for (indices in selections) {
             val selectedShares = indices.take(64).map { shares[it] }
             val reconstructResult = sss.reconstruct(selectedShares)
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
         }
     }
@@ -258,9 +238,7 @@ class IntegrationEdgeCaseTest {
         for (config in testCases) {
             val secret = "Polynomial degree test ${config.threshold}".toByteArray()
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             
             // With k-1 shares, we shouldn't be able to reconstruct
             val insufficientResult = sss.reconstruct(shares.take(config.threshold - 1))
@@ -268,8 +246,7 @@ class IntegrationEdgeCaseTest {
             
             // With k shares, we should reconstruct correctly
             val sufficientResult = sss.reconstruct(shares.take(config.threshold))
-            assertTrue(sufficientResult is SSSResult.Success)
-            assertArrayEquals(secret, (sufficientResult as SSSResult.Success).value)
+            assertArrayEquals(secret, sufficientResult.expectSuccess())
             
             // The polynomial degree should be exactly k-1
             // This is implicitly verified by the threshold behavior
@@ -292,13 +269,9 @@ class IntegrationEdgeCaseTest {
         
         for (secret in transitionSecrets) {
             val splitResult = sss.split(secret, config)
-            assertTrue(splitResult is SSSResult.Success)
-            
-            val shares = (splitResult as SSSResult.Success).value.shares
+            val shares = splitResult.expectSuccess().shares
             val reconstructResult = sss.reconstruct(shares.take(config.threshold))
-            assertTrue(reconstructResult is SSSResult.Success)
-            
-            val reconstructed = (reconstructResult as SSSResult.Success).value
+            val reconstructed = reconstructResult.expectSuccess()
             assertArrayEquals(secret, reconstructed)
         }
     }

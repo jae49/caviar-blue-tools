@@ -41,9 +41,7 @@ class ShareCorruptionTest {
         val secret = "Test corruption detection".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares.toMutableList()
+        val shares = splitResult.expectSuccess().shares.toMutableList()
         
         // Flip a bit in the first share's data
         val corruptedShare = shares[0].copy(
@@ -56,8 +54,7 @@ class ShareCorruptionTest {
         // Reconstruction should fail due to mismatched hash
         val reconstructResult = sss.reconstruct(shares.take(3))
         assertFalse(reconstructResult is SSSResult.Success)
-        assertTrue(reconstructResult is SSSResult.Failure)
-        val error = reconstructResult as SSSResult.Failure
+        val error = reconstructResult.expectFailure()
         assertTrue(error.message.contains("Invalid share", ignoreCase = true))
     }
     
@@ -67,9 +64,7 @@ class ShareCorruptionTest {
         val secret = "Byte substitution test".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares.toMutableList()
+        val shares = splitResult.expectSuccess().shares.toMutableList()
         
         // Substitute multiple bytes in a share
         val corruptedData = shares[1].data.copyOf()
@@ -90,9 +85,7 @@ class ShareCorruptionTest {
         val secret = "Index tampering test".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares.toMutableList()
+        val shares = splitResult.expectSuccess().shares.toMutableList()
         
         // Create a share with tampered index but keep the same data
         val tamperedShare = SecretShare(
@@ -119,19 +112,15 @@ class ShareCorruptionTest {
         val splitResult1 = sss.split(secret1, config)
         val splitResult2 = sss.split(secret2, config)
         
-        assertTrue(splitResult1 is SSSResult.Success)
-        assertTrue(splitResult2 is SSSResult.Success)
-        
-        val shares1 = (splitResult1 as SSSResult.Success).value.shares
-        val shares2 = (splitResult2 as SSSResult.Success).value.shares
+        val shares1 = splitResult1.expectSuccess().shares
+        val shares2 = splitResult2.expectSuccess().shares
         
         // Mix shares from different operations
         val mixedShares = listOf(shares1[0], shares1[1], shares2[2])
         
         val reconstructResult = sss.reconstruct(mixedShares)
         assertFalse(reconstructResult is SSSResult.Success)
-        assertTrue(reconstructResult is SSSResult.Failure)
-        val error = reconstructResult as SSSResult.Failure
+        val error = reconstructResult.expectFailure()
         assertTrue(error.message.contains("Incompatible", ignoreCase = true))
     }
     
@@ -141,9 +130,7 @@ class ShareCorruptionTest {
         val secret = "Metadata corruption test".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares.toMutableList()
+        val shares = splitResult.expectSuccess().shares.toMutableList()
         
         // Corrupt the metadata with proper hash size for init validation
         val corruptedMetadata = ShareMetadata(
@@ -172,9 +159,7 @@ class ShareCorruptionTest {
         val secret = "Size mismatch test".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares.toMutableList()
+        val shares = splitResult.expectSuccess().shares.toMutableList()
         
         // Create metadata with mismatched secret size by extending data to match
         val originalData = shares[1].data
@@ -199,9 +184,7 @@ class ShareCorruptionTest {
         val secret = "Truncation test with some data".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares.toMutableList()
+        val shares = splitResult.expectSuccess().shares.toMutableList()
         
         // Truncate the data of one share while keeping original metadata to bypass init validation
         val truncatedData = shares[0].data.sliceArray(0 until shares[0].data.size / 2)
@@ -223,9 +206,7 @@ class ShareCorruptionTest {
         val secret = "Extension test".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares.toMutableList()
+        val shares = splitResult.expectSuccess().shares.toMutableList()
         
         // Extend the data of one share while keeping original metadata to bypass init validation
         val extendedData = shares[2].data + byteArrayOf(0xFF.toByte(), 0xFF.toByte())
@@ -247,9 +228,7 @@ class ShareCorruptionTest {
         val secret = "Recovery with extras".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares.toMutableList()
+        val shares = splitResult.expectSuccess().shares.toMutableList()
         
         // Corrupt one share
         val corruptedData = shares[0].data.copyOf()
@@ -258,9 +237,7 @@ class ShareCorruptionTest {
         
         // Try reconstruction with shares 1-3 (skipping corrupted share 0)
         val reconstructResult = sss.reconstruct(shares.subList(1, 4))
-        assertTrue(reconstructResult is SSSResult.Success)
-        
-        val reconstructed = (reconstructResult as SSSResult.Success).value
+        val reconstructed = reconstructResult.expectSuccess()
         assertArrayEquals(secret, reconstructed)
     }
     
@@ -270,9 +247,7 @@ class ShareCorruptionTest {
         val secret = "Multiple bit error test".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares.toMutableList()
+        val shares = splitResult.expectSuccess().shares.toMutableList()
         
         // Introduce multiple bit errors
         val corruptedData = shares[0].data.copyOf()
@@ -292,9 +267,7 @@ class ShareCorruptionTest {
         val secret = "Byte reordering test".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares.toMutableList()
+        val shares = splitResult.expectSuccess().shares.toMutableList()
         
         // Reorder bytes in a share
         val reorderedData = shares[0].data.copyOf()
@@ -318,9 +291,7 @@ class ShareCorruptionTest {
         val secret = "Systematic corruption test".toByteArray()
         
         val splitResult = sss.split(secret, config)
-        assertTrue(splitResult is SSSResult.Success)
-        
-        val shares = (splitResult as SSSResult.Success).value.shares.map { share ->
+        val shares = splitResult.expectSuccess().shares.map { share ->
             // Apply same corruption to all shares
             share.copy(
                 data = share.data.copyOf().apply {

@@ -36,6 +36,7 @@ import java.util.concurrent.ConcurrentHashMap
 object RSMatrix {
 
     private val parityCache = ConcurrentHashMap<Long, Array<IntArray>>()
+    private val generatorCache = ConcurrentHashMap<Long, Array<IntArray>>()
 
     /**
      * The `parityShards × dataShards` Cauchy parity matrix.
@@ -43,6 +44,11 @@ object RSMatrix {
      * `C[i][j] = 1 / (x_i XOR y_j)` in GF(256) with `x_i = i` (i in `[0, m)`) and
      * `y_j = m + j` (j in `[0, k)`). The x-set and y-set are disjoint, so every
      * denominator is non-zero and every minor is non-singular.
+     *
+     * **Read-only contract:** the returned array is the shared cached instance and
+     * MUST NOT be mutated by callers — it is only ever read on the encode/decode hot
+     * path. Returning it directly (instead of a defensive deep clone) avoids a fresh
+     * `parityShards × dataShards` allocation on every encoded chunk/buffer.
      */
     fun parityMatrix(dataShards: Int, parityShards: Int): Array<IntArray> {
         require(dataShards > 0) { "dataShards must be positive" }
@@ -57,23 +63,29 @@ object RSMatrix {
                     GaloisField.inverse(i xor (parityShards + j))
                 }
             }
-        }.let { cached -> Array(cached.size) { cached[it].clone() } }
+        }
     }
 
     /**
      * The full `totalShards × dataShards` systematic generator: the first
      * `dataShards` rows are the identity matrix (systematic data shards) and the
      * remaining rows are the Cauchy parity matrix.
+     *
+     * **Read-only contract:** like [parityMatrix], the returned array is the shared
+     * cached instance and must not be mutated by callers.
      */
     fun generator(dataShards: Int, totalShards: Int): Array<IntArray> {
         require(totalShards > dataShards) { "totalShards must exceed dataShards" }
-        val parityShards = totalShards - dataShards
-        val parity = parityMatrix(dataShards, parityShards)
-        return Array(totalShards) { i ->
-            if (i < dataShards) {
-                IntArray(dataShards) { j -> if (i == j) 1 else 0 }
-            } else {
-                parity[i - dataShards]
+        val key = (dataShards.toLong() shl 32) or totalShards.toLong()
+        return generatorCache.getOrPut(key) {
+            val parityShards = totalShards - dataShards
+            val parity = parityMatrix(dataShards, parityShards)
+            Array(totalShards) { i ->
+                if (i < dataShards) {
+                    IntArray(dataShards) { j -> if (i == j) 1 else 0 }
+                } else {
+                    parity[i - dataShards]
+                }
             }
         }
     }

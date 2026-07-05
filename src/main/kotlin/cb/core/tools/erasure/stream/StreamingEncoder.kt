@@ -32,22 +32,33 @@ class StreamingEncoder {
         bufferSize = size
     }
     
+    /**
+     * Encodes a stream into a flat [Flow] of [Shard]s, stamping each buffer's shards
+     * with an incrementing `chunkIndex`.
+     *
+     * Pairing: to decode this output, regroup shards by `chunkIndex` into
+     * `List<Shard>` batches before feeding [StreamingDecoder.decodeStream]. Prefer
+     * [encodeChunked], which emits ready-to-decode `List<Shard>` batches directly.
+     */
     fun encodeStream(input: InputStream, config: EncodingConfig): Flow<Shard> = flow {
         val buffer = ByteArray(bufferSize)
         var bytesRead = input.read(buffer)
-        
+        var chunkIndex = 0
+
         while (bytesRead > 0) {
-            val data = if (bytesRead < bufferSize) {
-                buffer.copyOf(bytesRead)
-            } else {
-                buffer.copyOf()
-            }
-            
+            // Full buffers are encoded in place (encode copies into shards
+            // synchronously before we reuse the buffer); only a short final buffer
+            // needs a right-sized copy.
+            val data = if (bytesRead < bufferSize) buffer.copyOf(bytesRead) else buffer
+
             val shards = encoder.encode(data, config)
             for (shard in shards) {
-                emit(shard)
+                // Stamp chunkIndex so shards from different buffers don't collapse
+                // onto chunk 0 and collide when the decoder regroups them.
+                emit(shard.copy(metadata = shard.metadata.copy(chunkIndex = chunkIndex)))
             }
-            
+
+            chunkIndex++
             bytesRead = input.read(buffer)
         }
     }
@@ -64,12 +75,10 @@ class StreamingEncoder {
         var chunkIndex = 0
         
         while (bytesRead > 0) {
-            val data = if (bytesRead < chunkSize) {
-                buffer.copyOf(bytesRead)
-            } else {
-                buffer.copyOf()
-            }
-            
+            // As in encodeStream: full buffers encode in place; only the short final
+            // buffer is copied to a right-sized array.
+            val data = if (bytesRead < chunkSize) buffer.copyOf(bytesRead) else buffer
+
             val shards = encoder.encode(data, config)
             val chunkedShards = shards.map { shard ->
                 shard.copy(

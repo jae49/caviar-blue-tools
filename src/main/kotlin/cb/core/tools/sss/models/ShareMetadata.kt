@@ -16,7 +16,9 @@
 
 package cb.core.tools.sss.models
 
+import cb.core.tools.sss.security.SecureMemory
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.time.Instant
 import java.util.Base64
 
@@ -26,7 +28,9 @@ import java.util.Base64
  * @property threshold The minimum number of shares required for reconstruction
  * @property totalShares The total number of shares that were generated
  * @property secretSize The size of the original secret in bytes
- * @property secretHash SHA-256 hash of the original secret for integrity verification
+ * @property secretHash Per-split commitment: SHA-256 of a random salt, used only to
+ *   match shares to one split operation. It is independent of the secret and leaks
+ *   nothing about it (v3+). Legacy v1/v2 shares carry SHA-256 of the secret here.
  * @property timestamp When the share was created
  * @property shareSetId Unique identifier for this set of shares
  */
@@ -71,7 +75,7 @@ data class ShareMetadata(
         return threshold == other.threshold &&
                 totalShares == other.totalShares &&
                 secretSize == other.secretSize &&
-                secretHash.contentEquals(other.secretHash) &&
+                SecureMemory.constantTimeEquals(secretHash, other.secretHash) &&
                 shareSetId == other.shareSetId
     }
 
@@ -85,8 +89,8 @@ data class ShareMetadata(
      * @return true if the secret matches expected size and hash
      */
     fun validateSecret(secret: ByteArray): Boolean {
-        return secret.size == secretSize && 
-                computeSecretHash(secret).contentEquals(secretHash)
+        return secret.size == secretSize &&
+                SecureMemory.constantTimeEquals(computeSecretHash(secret), secretHash)
     }
 
     /**
@@ -116,7 +120,7 @@ data class ShareMetadata(
         return threshold == other.threshold &&
                 totalShares == other.totalShares &&
                 secretSize == other.secretSize &&
-                secretHash.contentEquals(other.secretHash) &&
+                SecureMemory.constantTimeEquals(secretHash, other.secretHash) &&
                 shareSetId == other.shareSetId
     }
 
@@ -135,33 +139,43 @@ data class ShareMetadata(
     }
 
     companion object {
-        private val digest = MessageDigest.getInstance("SHA-256")
+        /** Size in bytes of the random per-split salt whose hash forms the commitment. */
+        const val SALT_SIZE = 32
+
+        // SecureRandom is thread-safe, so a shared instance is safe here (unlike
+        // MessageDigest, which must be created per-call — see computeSecretHash).
+        private val secureRandom = SecureRandom()
 
         /**
          * Computes SHA-256 hash of a secret.
-         * 
+         *
          * Used to create a fingerprint of the original secret for integrity
          * verification after reconstruction.
-         * 
+         *
          * @param secret The secret data to hash
          * @return 32-byte SHA-256 hash
          */
         fun computeSecretHash(secret: ByteArray): ByteArray {
-            return digest.digest(secret)
+            // Local MessageDigest per call: it is stateful and not thread-safe,
+            // so a shared instance corrupts hashes under concurrent use.
+            return MessageDigest.getInstance("SHA-256").digest(secret)
         }
 
         /**
          * Generates a unique share set identifier.
-         * 
-         * Creates a unique ID using timestamp and random number to ensure
-         * shares from different split operations cannot be mixed.
-         * 
-         * @return Unique identifier string in format "timestamp-random"
+         *
+         * Uses cryptographically secure randomness so IDs cannot be guessed or
+         * correlated across split operations. A millisecond timestamp prefix is
+         * kept only for human readability; uniqueness comes from the random suffix.
+         *
+         * @return Unique identifier string in format "timestamp-randomHex"
          */
         fun generateShareSetId(): String {
             val timestamp = System.currentTimeMillis()
-            val random = (0..999999).random()
-            return "$timestamp-$random"
+            val randomBytes = ByteArray(9)
+            secureRandom.nextBytes(randomBytes)
+            val randomHex = randomBytes.joinToString("") { "%02x".format(it) }
+            return "$timestamp-$randomHex"
         }
 
         /**
@@ -203,11 +217,19 @@ data class ShareMetadata(
          * @return New ShareMetadata instance
          */
         fun create(secret: ByteArray, config: SSSConfig): ShareMetadata {
+            // Commit to a fresh random salt rather than to the secret itself.
+            // Embedding SHA-256(secret) in every share (the pre-v3 behavior) let a
+            // holder of a SINGLE share brute-force or confirm guesses of low-entropy
+            // secrets offline, breaking Shamir's below-threshold security guarantee.
+            // SHA-256(random salt) still gives every share of one split the same
+            // matching tag while revealing nothing about the secret.
+            val salt = ByteArray(SALT_SIZE)
+            secureRandom.nextBytes(salt)
             return ShareMetadata(
                 threshold = config.threshold,
                 totalShares = config.totalShares,
                 secretSize = secret.size,
-                secretHash = computeSecretHash(secret)
+                secretHash = computeSecretHash(salt)
             )
         }
     }

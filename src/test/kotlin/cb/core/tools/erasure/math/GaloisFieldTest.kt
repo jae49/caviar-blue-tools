@@ -144,18 +144,6 @@ class GaloisFieldTest {
     }
     
     @Test
-    fun testMultiplyPolynomial() {
-        val poly1 = intArrayOf(1, 2)
-        val poly2 = intArrayOf(3, 4)
-        val result = GaloisField.multiplyPolynomial(poly1, poly2)
-        
-        assertEquals(3, result.size)
-        assertEquals(3, result[0])
-        assertEquals(GaloisField.add(GaloisField.multiply(1, 4), GaloisField.multiply(2, 3)), result[1])
-        assertEquals(GaloisField.multiply(2, 4), result[2])
-    }
-    
-    @Test
     fun testEvaluatePolynomial() {
         val polynomial = intArrayOf(1, 2, 3)
         val x = 5
@@ -166,26 +154,6 @@ class GaloisFieldTest {
         )
         
         assertEquals(expected, GaloisField.evaluatePolynomial(polynomial, x))
-    }
-    
-    @Test
-    fun testDividePolynomial() {
-        val dividend = intArrayOf(1, 2, 3, 4)
-        val divisor = intArrayOf(1, 1)
-        
-        val (quotient, remainder) = GaloisField.dividePolynomial(dividend, divisor)
-        
-        assertTrue(quotient.isNotEmpty())
-        assertTrue(remainder.isNotEmpty())
-        
-        val reconstructed = GaloisField.multiplyPolynomial(quotient, divisor)
-        val paddedRemainder = IntArray(reconstructed.size) { if (it < remainder.size) remainder[it] else 0 }
-        val result = IntArray(reconstructed.size) { GaloisField.add(reconstructed[it], paddedRemainder[it]) }
-        
-        assertEquals(dividend.size, result.size)
-        for (i in dividend.indices) {
-            assertEquals(dividend[i], result[i])
-        }
     }
     
     @Test
