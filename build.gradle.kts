@@ -1,6 +1,7 @@
 plugins {
     kotlin("jvm") version "2.4.0"
-    id("org.jetbrains.dokka") version "2.0.0"
+    id("org.jetbrains.dokka") version "2.3.1"
+    id("org.jetbrains.dokka-javadoc") version "2.3.1"
 }
 
 group = "cb.core"
@@ -65,30 +66,23 @@ tasks.register<Test>("slowTests") {
     }
 }
 
-// Configure Dokka for HTML documentation
-tasks.dokkaHtml {
-    outputDirectory.set(layout.buildDirectory.dir("dokka/html"))
-    
-    dokkaSourceSets {
-        configureEach {
-            includeNonPublic.set(false)
-            reportUndocumented.set(true)
-            skipEmptyPackages.set(true)
-            
-            // Link to JDK documentation (aligned with the JDK 25 toolchain)
-            jdkVersion.set(25)
+// Dokka (V2 plugin). Generate docs with `gradle dokkaGenerate`, or a single format with
+// `dokkaGeneratePublicationHtml` / `dokkaGeneratePublicationJavadoc`.
+// Output goes to build/dokka/html and build/dokka/javadoc (the plugin defaults).
+dokka {
+    dokkaSourceSets.configureEach {
+        // Only public API is documented (the default documentedVisibilities).
+        reportUndocumented.set(true)
+        skipEmptyPackages.set(true)
 
-            // Source links
-            sourceLink {
-                localDirectory.set(file("src/main/kotlin"))
-                remoteUrl.set(uri("https://github.com/jae49/caviar-blue-tools/tree/main/src/main/kotlin").toURL())
-                remoteLineSuffix.set("#L")
-            }
+        // Link to JDK documentation (aligned with the JDK 25 toolchain)
+        jdkVersion.set(25)
+
+        // Source links
+        sourceLink {
+            localDirectory.set(file("src/main/kotlin"))
+            remoteUrl("https://github.com/jae49/caviar-blue-tools/tree/main/src/main/kotlin")
+            remoteLineSuffix.set("#L")
         }
     }
-}
-
-// Configure Dokka for Javadoc (for Maven compatibility)
-tasks.dokkaJavadoc {
-    outputDirectory.set(layout.buildDirectory.dir("dokka/javadoc"))
 }
