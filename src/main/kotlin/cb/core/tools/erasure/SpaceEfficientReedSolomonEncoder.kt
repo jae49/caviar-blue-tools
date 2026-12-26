@@ -47,7 +47,7 @@ class SpaceEfficientReedSolomonEncoder {
         val optimizedConfig = config.copy(shardSize = optimalShardSize)
         
         // For single-chunk data, use direct encoding
-        if (data.size <= optimalShardSize * config.dataShards) {
+        if (data.size.toLong() <= optimalShardSize.toLong() * config.dataShards.toLong()) {
             return encodeSingleChunk(data, optimizedConfig)
         }
         
@@ -66,8 +66,13 @@ class SpaceEfficientReedSolomonEncoder {
         val totalShards = dataShards + parityShards
         require(totalShards <= 256) { "Total shards cannot exceed 256 for GF(256)" }
         
-        // Calculate optimal shard size if not provided
-        val actualShardSize = shardSize ?: ((data.size + dataShards - 1) / dataShards)
+        // Calculate optimal shard size if not provided, and verify caller-provided size fits data
+        val minRequiredShardSize = ((data.size - 1) / dataShards) + 1
+        val actualShardSize = shardSize ?: minRequiredShardSize
+        require(actualShardSize > 0) { "shardSize must be positive" }
+        require(actualShardSize.toLong() * dataShards.toLong() >= data.size.toLong()) {
+            "shardSize ($actualShardSize) * dataShards ($dataShards) is smaller than data size (${data.size})"
+        }
         
         // Create data shards by splitting input data
         val shards = mutableListOf<ByteArray>()
@@ -89,13 +94,11 @@ class SpaceEfficientReedSolomonEncoder {
     }
     
     private fun calculateOptimalShardSize(dataSize: Int, config: EncodingConfig): Int {
-        // The minimal-padding shard size, clamped to a practical range. This only
-        // selects the single-vs-multi-chunk threshold in encode(); encodeSingleChunk
-        // already sizes shards at ceil(dataSize/dataShards) for minimal padding, so the
-        // former power-of-2 rounding here had no effect on actual shard sizing.
-        val minShardSize = 256 // Minimum practical shard size
-        val maxShardSize = config.shardSize // Maximum from config
-        val idealShardSize = (dataSize + config.dataShards - 1) / config.dataShards
+        // The minimal-padding shard size, clamped to a practical range. Cap the
+        // lower bound at maxShardSize so configs with shardSize < 256 do not crash.
+        val maxShardSize = config.shardSize
+        val minShardSize = minOf(256, maxShardSize)
+        val idealShardSize = ((dataSize - 1) / config.dataShards) + 1
         return idealShardSize.coerceIn(minShardSize, maxShardSize)
     }
     
@@ -103,8 +106,7 @@ class SpaceEfficientReedSolomonEncoder {
         val checksum = sha256Hex(data)
         
         // Minimal padding - only pad to make divisible by dataShards
-        val paddedSize = ((data.size + config.dataShards - 1) / config.dataShards) * config.dataShards
-        val actualShardSize = paddedSize / config.dataShards
+        val actualShardSize = ((data.size - 1) / config.dataShards) + 1
         
         // Create metadata with the actual shard size used
         val actualConfig = config.copy(shardSize = actualShardSize)

@@ -1,5 +1,6 @@
 package cb.core.tools.erasure.matrix
 
+import cb.core.tools.erasure.GF_STRIPE_SIZE
 import cb.core.tools.erasure.math.GaloisField
 import cb.core.tools.erasure.models.*
 import cb.core.tools.erasure.sha256Hex
@@ -24,16 +25,83 @@ class SystematicRSDecoder {
             return ReconstructionResult.Failure(ReconstructionError.INSUFFICIENT_SHARDS)
         }
         
-        val config = shards.first().metadata.config
-        val originalSize = shards.first().metadata.originalSize
-        val expectedChecksum = shards.first().metadata.checksum
-        
-        if (!canReconstruct(shards, config)) {
-            return ReconstructionResult.Failure(ReconstructionError.INSUFFICIENT_SHARDS)
+        val firstMeta = shards.first().metadata
+        val config = firstMeta.config
+        val originalSize = firstMeta.originalSize
+        val expectedChecksum = firstMeta.checksum
+
+        if (originalSize <= 0L || originalSize > Int.MAX_VALUE) {
+            return ReconstructionResult.Failure(
+                ReconstructionError.INVALID_CONFIGURATION,
+                "Invalid original size: $originalSize"
+            )
+        }
+
+        val chunkCapacity = config.shardSize.toLong() * config.dataShards.toLong()
+        val expectedChunksLong = ((originalSize - 1L) / chunkCapacity) + 1L
+        if (expectedChunksLong > Int.MAX_VALUE) {
+            return ReconstructionResult.Failure(
+                ReconstructionError.INVALID_CONFIGURATION,
+                "Chunk count exceeds supported range"
+            )
+        }
+        val expectedChunks = expectedChunksLong.toInt()
+        val maxValidIndex = expectedChunksLong * config.totalShards.toLong()
+
+        // Validate all shards and group deduplicated shards by chunk index
+        val chunkMap = HashMap<Int, LinkedHashMap<Int, Shard>>(expectedChunks)
+        for (shard in shards) {
+            val meta = shard.metadata
+            if (meta.config != config ||
+                meta.originalSize != originalSize ||
+                meta.checksum != expectedChecksum
+            ) {
+                return ReconstructionResult.Failure(
+                    ReconstructionError.INCOMPATIBLE_SHARDS,
+                    "Shards have mismatched metadata"
+                )
+            }
+            if (shard.data.size != config.shardSize) {
+                return ReconstructionResult.Failure(
+                    ReconstructionError.SHARD_SIZE_MISMATCH,
+                    "Shard ${shard.index} has size ${shard.data.size}, expected ${config.shardSize}"
+                )
+            }
+            if (shard.index < 0 || shard.index.toLong() >= maxValidIndex) {
+                return ReconstructionResult.Failure(
+                    ReconstructionError.INVALID_SHARD_INDEX,
+                    "Shard index ${shard.index} out of bounds [0, $maxValidIndex)"
+                )
+            }
+
+            val chunkIdx = shard.index / config.totalShards
+            val localIdx = shard.index % config.totalShards
+            val chunkShards = chunkMap.getOrPut(chunkIdx) { LinkedHashMap() }
+            val existing = chunkShards[localIdx]
+            if (existing != null) {
+                if (!existing.data.contentEquals(shard.data)) {
+                    return ReconstructionResult.Failure(
+                        ReconstructionError.CORRUPTED_SHARDS,
+                        "Conflicting data for duplicate shard index ${shard.index}"
+                    )
+                }
+            } else {
+                chunkShards[localIdx] = shard
+            }
+        }
+
+        // Verify every expected chunk 0 until expectedChunks has at least dataShards distinct shards
+        val orderedChunkGroups = ArrayList<List<Shard>>(expectedChunks)
+        for (chunkIdx in 0 until expectedChunks) {
+            val chunkShards = chunkMap[chunkIdx]
+            if (chunkShards == null || chunkShards.size < config.dataShards) {
+                return ReconstructionResult.Failure(ReconstructionError.INSUFFICIENT_SHARDS)
+            }
+            orderedChunkGroups.add(chunkShards.values.toList())
         }
         
         return try {
-            val reconstructedData = reconstructData(shards, config, originalSize)
+            val (reconstructedData, strategy) = reconstructData(orderedChunkGroups, config, originalSize)
             val actualChecksum = sha256Hex(reconstructedData)
             
             if (actualChecksum == expectedChecksum) {
@@ -41,7 +109,7 @@ class SystematicRSDecoder {
                     reconstructedData,
                     ReconstructionDiagnostics(
                         usedShardIndices = shards.map { it.index },
-                        decodingStrategy = DecodingStrategy.MATRIX_INVERSION
+                        decodingStrategy = strategy
                     )
                 )
             } else {
@@ -79,24 +147,48 @@ class SystematicRSDecoder {
         shardIndices: List<Int>,
         dataShards: Int,
         totalShards: Int
-    ): ByteArray? = decode(shards, shardIndices, dataShards, totalShards, null)
+    ): ByteArray? {
+        require(shards.size == shardIndices.size) {
+            "Number of shards must match number of indices"
+        }
+        require(shards.size >= dataShards) {
+            "Need at least $dataShards shards for reconstruction, got ${shards.size}"
+        }
+        val shardSize = shards[0].size
+        val result = ByteArray(dataShards * shardSize)
+        return if (decodeInto(shards, shardIndices, dataShards, totalShards, result, 0, result.size, null) != null) {
+            result
+        } else {
+            null
+        }
+    }
 
     /**
-     * Low-level decode with an optional inverse-matrix cache.
+     * Low-level decode writing directly into `dest[destOffset until destEnd]`.
      *
-     * [inverseCache] maps a selected-index set to its already-inverted k×k submatrix.
-     * A multi-chunk file almost always loses the same shard indices in every chunk,
-     * so the identical submatrix would otherwise be inverted once per chunk. Passing
-     * a shared cache scoped to a single top-level decode drops inversion cost from
-     * O(chunks · k³) to O(k³).
+     * Key optimizations:
+     * - Single O(n) pass to locate intact data shards (fast path avoids all GF math).
+     * - When erasures occur, intact data shards are always prioritized over parity shards
+     *   and copied directly via `System.arraycopy`, so GF reconstruction runs ONLY for
+     *   actually missing data shards.
+     * - Missing data shards are reconstructed in L1-cache-friendly horizontal stripes
+     *   directly into [dest] (zero per-shard temporary buffers), using direct overwrite
+     *   on the first non-zero term.
+     * - [inverseCache] reuses inverted k×k submatrices across chunks with identical
+     *   erasure patterns, dropping inversion cost from O(chunks · k³) to O(k³).
+     *
+     * @return the [DecodingStrategy] used, or `null` if the submatrix is singular.
      */
-    private fun decode(
+    private fun decodeInto(
         shards: List<ByteArray>,
         shardIndices: List<Int>,
         dataShards: Int,
         totalShards: Int,
+        dest: ByteArray,
+        destOffset: Int,
+        destEnd: Int,
         inverseCache: MutableMap<List<Int>, Array<IntArray>>?
-    ): ByteArray? {
+    ): DecodingStrategy? {
         require(shards.size == shardIndices.size) {
             "Number of shards must match number of indices"
         }
@@ -114,56 +206,118 @@ class SystematicRSDecoder {
         }
         
         val shardSize = shards[0].size
-        
-        // Check if we have all data shards (fast path)
-        val dataShardIndices = (0 until dataShards).toList()
-        if (shardIndices.containsAll(dataShardIndices)) {
-            // We have all data shards, just concatenate them
-            val result = ByteArray(dataShards * shardSize)
-            for (i in 0 until dataShards) {
-                val shardIndex = shardIndices.indexOf(i)
-                shards[shardIndex].copyInto(result, i * shardSize)
+
+        // Single O(n) pass to locate present data shards and parity shards
+        val dataShardPos = IntArray(dataShards) { -1 }
+        var presentDataCount = 0
+        for (pos in shardIndices.indices) {
+            val sIdx = shardIndices[pos]
+            if (sIdx < dataShards) {
+                dataShardPos[sIdx] = pos
+                presentDataCount++
             }
-            return result
         }
-        
-        // Generate the full encoding matrix (same as encoder uses)
+
+        // Fast path: all data shards are present, copy directly into dest
+        if (presentDataCount == dataShards) {
+            for (i in 0 until dataShards) {
+                val outPos = destOffset + i * shardSize
+                if (outPos >= destEnd) break
+                val copyLen = minOf(shardSize, destEnd - outPos)
+                System.arraycopy(shards[dataShardPos[i]], 0, dest, outPos, copyLen)
+            }
+            return DecodingStrategy.FAST_PATH_ALL_DATA
+        }
+
+        // Prioritize all intact data shards first (sorted), then fill remaining slots
+        // with sorted parity shards so we minimize reconstruction work and keep
+        // inverseCache keys canonical across chunks.
+        val selectedIndices = ArrayList<Int>(dataShards)
+        val selectedShards = ArrayList<ByteArray>(dataShards)
+        for (i in 0 until dataShards) {
+            val pos = dataShardPos[i]
+            if (pos != -1) {
+                selectedIndices.add(i)
+                selectedShards.add(shards[pos])
+            }
+        }
+        val neededParity = dataShards - selectedIndices.size
+        if (neededParity > 0) {
+            val parityPairs = ArrayList<Pair<Int, ByteArray>>(shards.size - presentDataCount)
+            for (pos in shardIndices.indices) {
+                val sIdx = shardIndices[pos]
+                if (sIdx >= dataShards) {
+                    parityPairs.add(sIdx to shards[pos])
+                }
+            }
+            parityPairs.sortBy { it.first }
+            for (p in 0 until neededParity) {
+                selectedIndices.add(parityPairs[p].first)
+                selectedShards.add(parityPairs[p].second)
+            }
+        }
+
         val fullMatrix = getEncodingMatrix(dataShards, totalShards)
-        
-        // We need to form a system of equations to solve for the data shards
-        // The encoding matrix tells us how each shard was generated:
-        // shard[i] = sum(matrix[i][j] * dataBlock[j]) for all j
-        
-        // Take the first dataShards available shards and their corresponding rows
-        val selectedIndices = shardIndices.take(dataShards)
-        val selectedShards = shards.take(dataShards)
-        
-        // To find the data blocks, we need to solve: subMatrix * data = selectedShards
-        // Therefore: data = subMatrix^(-1) * selectedShards. Reuse a cached inverse
-        // when this same erasure pattern was already solved (see [inverseCache]).
-        val cached = inverseCache?.get(selectedIndices)
-        val invertedMatrix = cached ?: run {
+        val invertedMatrix = inverseCache?.get(selectedIndices) ?: run {
             val subMatrix = MatrixUtils.extractSubmatrix(fullMatrix, selectedIndices)
             val inv = MatrixUtils.invertMatrix(subMatrix)
                 ?: return null // Matrix is singular, cannot reconstruct
             inverseCache?.put(selectedIndices, inv)
             inv
         }
-        
-        // Reconstruct each data shard a whole shard at a time:
-        //   data[i] = sum_j invertedMatrix[i][j] * selectedShard[j]
-        // using region multiply-add (one table lookup per byte, no per-byte
-        // allocation and no coroutine dispatch).
-        val result = ByteArray(dataShards * shardSize)
+
+        // Copy intact data shards directly; collect only missing data shards that
+        // actually fall within [destOffset, destEnd).
+        val missingShards = IntArray(dataShards - presentDataCount)
+        val missingOutPos = IntArray(dataShards - presentDataCount)
+        val missingLengths = IntArray(dataShards - presentDataCount)
+        var missingCount = 0
+
         for (i in 0 until dataShards) {
-            val out = ByteArray(shardSize)
-            for (j in 0 until dataShards) {
-                GaloisField.multiplyRegionInto(invertedMatrix[i][j], selectedShards[j], out)
+            val outPos = destOffset + i * shardSize
+            if (outPos >= destEnd) break
+            val shardLen = minOf(shardSize, destEnd - outPos)
+            val pos = dataShardPos[i]
+            if (pos != -1) {
+                System.arraycopy(shards[pos], 0, dest, outPos, shardLen)
+            } else {
+                missingShards[missingCount] = i
+                missingOutPos[missingCount] = outPos
+                missingLengths[missingCount] = shardLen
+                missingCount++
             }
-            out.copyInto(result, i * shardSize)
         }
 
-        return result
+        // Reconstruct only the missing data shards in L1-cache-friendly horizontal stripes,
+        // writing straight into dest without temporary shard buffers.
+        if (missingCount > 0) {
+            val maxMissingLen = missingLengths[0] // First missing shard has largest length (<= shardSize)
+            var offset = 0
+            while (offset < maxMissingLen) {
+                val stripeLen = minOf(GF_STRIPE_SIZE, maxMissingLen - offset)
+                for (m in 0 until missingCount) {
+                    val shardLen = missingLengths[m]
+                    if (offset >= shardLen) continue
+                    val len = minOf(stripeLen, shardLen - offset)
+                    val invRow = invertedMatrix[missingShards[m]]
+                    val outPos = missingOutPos[m] + offset
+                    var written = false
+                    for (j in 0 until dataShards) {
+                        val coeff = invRow[j]
+                        if (coeff == 0) continue
+                        if (!written) {
+                            GaloisField.multiplyRegion(coeff, selectedShards[j], offset, dest, outPos, len)
+                            written = true
+                        } else {
+                            GaloisField.multiplyRegionInto(coeff, selectedShards[j], offset, dest, outPos, len)
+                        }
+                    }
+                }
+                offset += stripeLen
+            }
+        }
+
+        return DecodingStrategy.MATRIX_INVERSION
     }
     
     /**
@@ -179,73 +333,107 @@ class SystematicRSDecoder {
     
     /**
      * The single reconstruction-feasibility check, shared with [cb.core.tools.erasure.ReedSolomonDecoder].
-     * Counts distinct shard indices: k copies of the same shard cannot reconstruct.
+     * Verifies metadata consistency, shard sizing/index bounds, and that every expected chunk
+     * (0 until expectedChunks) has at least `config.dataShards` distinct shards.
      */
     internal fun canReconstruct(shards: List<Shard>, config: EncodingConfig): Boolean {
-        return shards.distinctBy { it.index }.size >= config.dataShards
+        if (shards.isEmpty()) return false
+        val firstMeta = shards.first().metadata
+        if (firstMeta.config != config || firstMeta.originalSize <= 0L || firstMeta.originalSize > Int.MAX_VALUE) {
+            return false
+        }
+
+        val chunkCapacity = config.shardSize.toLong() * config.dataShards.toLong()
+        val expectedChunksLong = ((firstMeta.originalSize - 1L) / chunkCapacity) + 1L
+        if (expectedChunksLong > Int.MAX_VALUE) return false
+        val expectedChunks = expectedChunksLong.toInt()
+        val maxValidIndex = expectedChunksLong * config.totalShards.toLong()
+
+        val perChunkIndices = HashMap<Int, HashSet<Int>>(expectedChunks)
+        for (shard in shards) {
+            val meta = shard.metadata
+            if (meta.config != config ||
+                meta.originalSize != firstMeta.originalSize ||
+                meta.checksum != firstMeta.checksum ||
+                shard.data.size != config.shardSize ||
+                shard.index < 0 ||
+                shard.index.toLong() >= maxValidIndex
+            ) {
+                return false
+            }
+            val chunkIdx = shard.index / config.totalShards
+            perChunkIndices.getOrPut(chunkIdx) { HashSet() }.add(shard.index % config.totalShards)
+        }
+
+        if (perChunkIndices.size < expectedChunks) return false
+        for (chunkIdx in 0 until expectedChunks) {
+            val localIndices = perChunkIndices[chunkIdx] ?: return false
+            if (localIndices.size < config.dataShards) return false
+        }
+        return true
     }
     
-    private fun reconstructData(shards: List<Shard>, config: EncodingConfig, originalSize: Long): ByteArray {
-        val chunkGroups = groupShardsByChunk(shards, config)
-        val reconstructedChunks = mutableListOf<ByteArray>()
+    private fun reconstructData(
+        orderedChunkGroups: List<List<Shard>>,
+        config: EncodingConfig,
+        originalSize: Long
+    ): Pair<ByteArray, DecodingStrategy> {
+        val totalOutputSize = originalSize.toInt()
+        val result = ByteArray(totalOutputSize)
+        val chunkSize = config.shardSize * config.dataShards
         // Shared across all chunks: every chunk in a file usually has the same
         // erasure pattern, so the same k×k inverse is reused instead of recomputed.
         val inverseCache = HashMap<List<Int>, Array<IntArray>>()
+        var usedMatrixInversion = false
 
-        for (chunkShards in chunkGroups) {
-            val reconstructedChunk = reconstructChunk(chunkShards, config, inverseCache)
-            reconstructedChunks.add(reconstructedChunk)
+        for (chunkIndex in orderedChunkGroups.indices) {
+            val destOffset = chunkIndex * chunkSize
+            val destEnd = minOf(destOffset + chunkSize, totalOutputSize)
+            val strategy = reconstructChunkInto(
+                orderedChunkGroups[chunkIndex],
+                config,
+                result,
+                destOffset,
+                destEnd,
+                inverseCache
+            )
+            if (strategy == DecodingStrategy.MATRIX_INVERSION) {
+                usedMatrixInversion = true
+            }
         }
 
-        val fullData = combineChunks(reconstructedChunks)
-        return fullData.copyOf(originalSize.toInt())
-    }
-    
-    private fun groupShardsByChunk(shards: List<Shard>, config: EncodingConfig): List<List<Shard>> {
-        val chunks = mutableMapOf<Int, MutableList<Shard>>()
-        
-        for (shard in shards) {
-            val chunkIndex = shard.index / config.totalShards
-            chunks.getOrPut(chunkIndex) { mutableListOf() }.add(shard)
+        val overallStrategy = if (usedMatrixInversion) {
+            DecodingStrategy.MATRIX_INVERSION
+        } else {
+            DecodingStrategy.FAST_PATH_ALL_DATA
         }
-        
-        return chunks.values.toList()
+        return result to overallStrategy
     }
     
-    private fun reconstructChunk(
+    private fun reconstructChunkInto(
         shards: List<Shard>,
         config: EncodingConfig,
+        dest: ByteArray,
+        destOffset: Int,
+        destEnd: Int,
         inverseCache: MutableMap<List<Int>, Array<IntArray>>
-    ): ByteArray {
-        // Sort shards by their local index within the chunk
-        val sortedShards = shards.sortedBy { it.index % config.totalShards }
+    ): DecodingStrategy {
+        val shardData = ArrayList<ByteArray>(shards.size)
+        val shardIndices = ArrayList<Int>(shards.size)
+        for (shard in shards) {
+            shardData.add(shard.data)
+            shardIndices.add(shard.index % config.totalShards)
+        }
 
-        // Extract shard data and indices
-        val shardData = sortedShards.map { it.data }.toTypedArray()
-        val shardIndices = sortedShards.map { it.index % config.totalShards }
-
-        // Use the simple decode method
-        val result = decode(
-            shardData.toList(),
+        return decodeInto(
+            shardData,
             shardIndices,
             config.dataShards,
             config.totalShards,
+            dest,
+            destOffset,
+            destEnd,
             inverseCache
         ) ?: throw IllegalStateException("Failed to reconstruct chunk")
-
-        return result
-    }
-    
-    private fun combineChunks(chunks: List<ByteArray>): ByteArray {
-        val totalSize = chunks.sumOf { it.size }
-        val result = ByteArray(totalSize)
-        var offset = 0
-        
-        for (chunk in chunks) {
-            chunk.copyInto(result, offset)
-            offset += chunk.size
-        }
-        
-        return result
     }
 }

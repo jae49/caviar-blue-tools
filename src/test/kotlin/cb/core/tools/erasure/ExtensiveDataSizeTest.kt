@@ -100,8 +100,9 @@ class ExtensiveDataSizeTest {
             val data = ByteArray(size) { (it % 256).toByte() }
             val shards = encoder.encode(data, config)
             
-            // Test with minimum shards
-            val minShards = shards.take(config.dataShards)
+            // Test with minimum shards (dataShards per chunk; taking a global prefix
+            // drops chunk 1 for multi-chunk sizes like shardSize * dataShards + 1).
+            val minShards = shards.filter { (it.index % config.totalShards) < config.dataShards }
             val result = decoder.decode(minShards)
             
             assertTrue(result is ReconstructionResult.Success, 

@@ -9,7 +9,7 @@ High-performance erasure coding library with systematic matrix-based implementat
 - **Guaranteed reconstruction**: Recovers data from ANY k valid shards out of n total
 - **MDS algorithm**: Cauchy generator matrix in GF(256) — every k-of-n subset is recoverable
 - **Configurable redundancy**: Support for up to 256 total shards (data + parity)
-- **High throughput**: ~100–450 MB/s encode, ~80–330 MB/s decode (table-based region multiply)
+- **High throughput**: ~550–650 MB/s encode, ~450–1,650 MB/s decode (table-based region multiply, intact-shard fast copy, L1/L2 striping)
 - **Streaming support**: Memory-efficient processing of large files with Kotlin coroutines
 - **Complete reliability**: No shard combination limitations
 
@@ -81,12 +81,12 @@ val config = SSSConfig(threshold = 3, totalShares = 5)
 
 // Split secret
 val secret = "confidential-api-key-12345"
-val shares = sss.splitString(secret, config).getOrThrow()
+val splitResult = sss.split(secret, config).getOrThrow()
 
 // Distribute shares to different parties...
 // Later: collect any 3 shares to reconstruct
-val collectedShares = shares.take(3)
-val reconstructed = sss.reconstructString(collectedShares).getOrThrow()
+val collectedShares = splitResult.shares.take(3)
+val reconstructed = sss.reconstructString(collectedShares, splitResult.metadata).getOrThrow()
 ```
 
 ## Advanced Features
@@ -105,38 +105,35 @@ val shards = spaceEfficientEncoder.encode(largeData, config)
 
 // Stream large files
 val streamEncoder = StreamingEncoder()
-val shardFlow = streamEncoder.encodeStream(inputStream, config)
+val chunkFlow = streamEncoder.encodeChunked(inputStream, chunkSize = config.dataShards * config.shardSize, config = config)
 ```
 
 ### Secure Secret Sharing with Validation
 
 ```kotlin
-// Split with custom description
-val splitResult = sss.split(
-    secret = sensitiveData,
-    config = config,
-    description = "Production DB credentials"
-)
+// Split and validate shares before reconstruction
+val splitResult = sss.split(secret = sensitiveData, config = config).getOrThrow()
+val shares = splitResult.shares
 
-// Validate shares before reconstruction
-val shares = splitResult.getOrThrow().shares
 shares.forEach { share ->
     println("Share ${share.index}: ${share.toBase64()}")
-    // Each share contains integrity hash for tamper detection
+    // Each share contains a canonical SHA-256 integrity hash for tamper detection
 }
+
+val validation = sss.validateShares(shares.take(config.threshold), splitResult.metadata)
 ```
 
 ## Performance
 
-### Reed-Solomon Benchmarks (measured, 256 KB, maximum erasures)
-- **Encoding**: ~100–450 MB/s depending on configuration
-- **Decoding**: ~80–330 MB/s depending on configuration and erasure count
+### Reed-Solomon Benchmarks (measured on JDK 25, 1 MB–4 MB payloads)
+- **Encoding**: ~550–650 MB/s depending on configuration
+- **Decoding**: ~450–1,650 MB/s depending on configuration and erasure count (~815 MB/s at max erasures for 10+6)
 - **Reliability**: 100% reconstruction guarantee from ANY k shards (Cauchy/MDS)
 
-### Shamir Secret Sharing
-- **Splitting**: ~1ms for 1KB secret with 10 shares
-- **Reconstruction**: <1ms for threshold shares
-- **Validation overhead**: <5% performance impact
+### Shamir Secret Sharing (measured on JDK 25, 3-of-5)
+- **Splitting**: ~81 μs for 1 KB secret (~23 μs for 100 B)
+- **Reconstruction**: ~9 μs for 1 KB secret (~107 MB/s)
+- **Validation overhead**: Included in the measured reconstruction latency above
 
 ## Security Features
 
@@ -161,11 +158,14 @@ gradle test slowTests
 
 ## Documentation
 
+- [Documentation Index](docs/README.md)
 - [Reed-Solomon Usage Guide](docs/erasure-coding-usage.md)
 - [Reed-Solomon API Reference](docs/erasure-coding-api.md)
+- [Reed-Solomon Space Efficiency Guide](docs/erasure-coding-space-efficiency.md)
 - [Shamir Secret Sharing Usage Guide](docs/sss_usage_guide.md)
 - [SSS Security Guide](docs/sss_security_guide.md)
 - [SSS Integration Examples](docs/sss_integration_examples.md)
+- [Test Suite & Performance Guide](docs/test-performance.md)
 
 ## Requirements
 

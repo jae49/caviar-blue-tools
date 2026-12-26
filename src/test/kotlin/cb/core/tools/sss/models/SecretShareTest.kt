@@ -268,4 +268,56 @@ class SecretShareTest {
         
         Assertions.assertEquals(share, decoded)
     }
+
+    @Test
+    fun `should reject v3 and v2 shares with empty integrity hash`() {
+        val metadata = createTestMetadata()
+        val share = SecretShare(index = 1, data = ByteArray(10) { it.toByte() }, metadata = metadata)
+        val encoded = share.toBase64()
+        val strippedHash = encoded.substringBeforeLast("_") + "_"
+
+        assertThrows<IllegalArgumentException> {
+            SecretShare.fromBase64(strippedHash)
+        }
+
+        val v2Stripped = strippedHash.replaceFirst("SSS_${SecretShare.SHARE_VERSION}_", "SSS_${SecretShare.SHARE_VERSION_V2}_")
+        assertThrows<IllegalArgumentException> {
+            SecretShare.fromBase64(v2Stripped)
+        }
+    }
+
+    @Test
+    fun `should reject legacy v1 downgrade by default and allow explicit opt-in`() {
+        val metadata = createTestMetadata()
+        val data = ByteArray(10) { it.toByte() }
+        val share = SecretShare(index = 1, data = data, metadata = metadata)
+        val legacyEncoded = "SSS_${SecretShare.SHARE_VERSION_LEGACY}_1_${metadata.toBase64()}_${java.util.Base64.getEncoder().encodeToString(data)}"
+
+        assertThrows<IllegalArgumentException> {
+            SecretShare.fromBase64(legacyEncoded)
+        }
+
+        val parsed = SecretShare.fromBase64(legacyEncoded, allowLegacyV1 = true)
+        Assertions.assertEquals(share.index, parsed.index)
+        Assertions.assertArrayEquals(share.data, parsed.data)
+        Assertions.assertEquals(share.metadata, parsed.metadata)
+    }
+
+    @Test
+    fun `computeDataHash should detect tampering with any metadata field`() {
+        val metadata = createTestMetadata(threshold = 3, totalShares = 5, secretSize = 10)
+        val data = ByteArray(10) { it.toByte() }
+        val share = SecretShare(index = 1, data = data, metadata = metadata)
+
+        Assertions.assertTrue(share.verifyIntegrity())
+
+        val tamperedThreshold = share.copy(metadata = metadata.copy(threshold = 2))
+        Assertions.assertFalse(tamperedThreshold.verifyIntegrity())
+
+        val tamperedTotal = share.copy(metadata = metadata.copy(totalShares = 6))
+        Assertions.assertFalse(tamperedTotal.verifyIntegrity())
+
+        val tamperedCommitment = share.copy(metadata = metadata.copy(secretHash = ByteArray(32) { 0xFF.toByte() }))
+        Assertions.assertFalse(tamperedCommitment.verifyIntegrity())
+    }
 }

@@ -142,4 +142,27 @@ class StreamingDecoderTest {
             }
         }
     }
+
+    @Test
+    fun testIncrementalMultiSubChunkStreamDecoding() = runBlocking {
+        val decoder = StreamingDecoder()
+        val encoder = ReedSolomonEncoder()
+        // 3 internal RS chunks (3 * 4 * 8 = 96 bytes), all stamped with stream chunkIndex = 0
+        val config = EncodingConfig(dataShards = 4, parityShards = 2, shardSize = 8)
+        val originalData = ByteArray(90) { (it * 3).toByte() }
+        val shards = encoder.encode(originalData, config).map {
+            it.copy(metadata = it.metadata.copy(chunkIndex = 0))
+        }
+
+        // Emit shards incrementally in small batches; decoder must wait until all 3 sub-chunks have >= 4 shards
+        val shardFlow = flow {
+            for (batch in shards.chunked(2)) {
+                emit(batch)
+            }
+        }
+
+        val decoded = decoder.decodeStream(shardFlow).toList()
+        assertEquals(1, decoded.size)
+        assertArrayEquals(originalData, decoded[0])
+    }
 }

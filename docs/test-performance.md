@@ -1,91 +1,54 @@
-# Test Performance Guidelines
+# Test Suite & Performance Guide
 
 ## Test Organization
 
-The test suite is organized into two categories:
+The test suite uses JUnit 6 (`@Tag("slow")`) to split quick verification from heavy benchmarks and stress tests:
 
-### Fast Tests (Default)
+### Fast Tests (Default — ~3–5 seconds)
 Run with: `gradle test`
 
-These tests complete within 30 seconds and include:
-- Unit tests for core functionality
-- Small integration tests
-- Basic round-trip encoding/decoding tests
+Runs in parallel across forked JVMs (`maxParallelForks = availableProcessors / 2`) and covers all core unit, integration, MDS, corruption, concurrency, and security tests (**337 tests**):
 
-### Slow Tests
+- **Erasure Coding (`cb.core.tools.erasure`)**:
+  - `GaloisFieldTest`, `MatrixUtilsTest`, `RSMatrixMdsTest` (exhaustive any-$k$-of-$n$ invertibility & round-trip verification)
+  - `ReedSolomonEncoderTest`, `ReedSolomonDecoderTest`, `SpaceEfficientReedSolomonEncoderTest`, `EncodingConfigTest`
+  - `StreamingEncoderTest`, `StreamingDecoderTest`
+  - `FastIntegrationTest`, `Phase1ValidationTest`, `Phase3IntegrationTest`, `RegressionTest`, `ShardCombinationTest`, `SystematicRSTest`, `SimplePerformanceTest`
+- **Shamir Secret Sharing (`cb.core.tools.sss`)**:
+  - `ShamirSecretSharingTest`, `SecretSplitterTest`, `SecretReconstructorTest`
+  - `PolynomialGeneratorTest`, `SecureRandomGeneratorTest`, `ConfigValidatorTest`
+  - `SSSConfigTest`, `SecretShareTest`, `ShareMetadataTest`, `SSSResultTest`
+  - `EdgeCaseSecretTest`, `ExtremeConfigurationTest`, `ErrorRecoveryTest`, `IntegrationEdgeCaseTest`
+  - `ShareCorruptionTest`, `SaltCommitmentTest`, `ConcurrencyTest`, `CryptographicPropertyTest`
+  - `SecurityValidationTest`, `AttackSimulationTest`
+
+### Slow Tests (`@Tag("slow")` — ~3–6 seconds)
 Run with: `gradle slowTests`
 
-These tests are tagged with `@Tag("slow")` and include:
-- Performance benchmarks
-- Large data size tests
-- Extensive integration tests
-- Tests with many iterations
+Covers throughput benchmarks, large payloads, and high-iteration stress tests (**43 tests**):
 
-## Test Categories
-
-### Always Fast (<1 second each)
-- `EncodingConfigTest` - Model validation tests
-- `ReedSolomonEncoderTest` - Basic encoding tests
-- `ReedSolomonDecoderTest` - Basic decoding tests
-- `PolynomialMathTest` - Mathematical operation tests
-- `StreamingEncoderTest` - Streaming encoding tests
-- `StreamingDecoderTest` - Streaming decoding tests
-
-### Potentially Slow (>1 second each)
-- `GaloisFieldTest` - Field operation tests (~2 seconds)
-- `FastIntegrationTest` - Integration tests (~27 seconds)
-
-### Slow Tests (Tagged)
-- `MathBenchmark` - Performance benchmarks (1M+ iterations)
-- `PerformanceBenchmark` - Throughput measurements
-- `ExtensiveDataSizeTest` - Large data size tests
-- `IntegrationTest` - Complex integration scenarios
-- `RequestedIntegrationTest` - Specific 8+6 configuration test
-
-## Performance Considerations
-
-### Why Some Tests Are Slow
-
-1. **Large Data Sizes**: Tests processing MB of data take time
-2. **Multiple Iterations**: Benchmarks need many iterations for accuracy
-3. **Complex Configurations**: Larger shard counts (8+6) require more computation
-4. **Erasure Recovery**: Reconstructing with missing shards is computationally intensive
-
-### Optimization Strategies Applied
-
-1. **Test Tagging**: Slow tests marked with `@Tag("slow")`
-2. **Reduced Iterations**: Benchmarks use 3 iterations instead of 10
-3. **Smaller Data Sizes**: Fast tests use <1KB data
-4. **Configuration Limits**: Default tests use smaller configurations (4+2)
+- **Erasure Coding**: `MathBenchmark`, `PerformanceBenchmark`, `TwentyShardPerformanceTest`, `ExtensiveDataSizeTest`, `IntegrationTest`, `RequestedIntegrationTest`, plus `@Tag("slow")` methods in `ShardCombinationTest` and `SystematicRSTest`.
+- **Shamir Secret Sharing**: `PerformanceBaselineTest`, `StressTest`, plus `@Tag("slow")` methods in `SecurityValidationTest` and `AttackSimulationTest`.
 
 ## Running Tests
 
 ```bash
-# Fast tests only (default, <30 seconds)
+# Fast tests only (default)
 gradle test
 
-# Slow tests only
+# Slow benchmarks and stress tests only
 gradle slowTests
 
-# All tests
+# Full test suite
 gradle test slowTests
 
 # Specific test class
-gradle test --tests "*FastIntegrationTest*"
+gradle test --tests "*RSMatrixMdsTest*"
 
-# With detailed output
-gradle test --info
+# View benchmark stdout
+gradle slowTests --rerun-tasks --tests "*PerformanceBenchmark*" --info
 ```
 
-## Known Issues
+## Build Performance Settings
 
-1. **8+6 Configuration**: Decoding with many erasures can be slow due to polynomial operations
-2. **Memory Usage**: Large data tests may require increased heap size
-3. **Timeout Risk**: Some slow tests may timeout on slower machines
-
-## Recommendations
-
-1. Run fast tests during development
-2. Run slow tests before commits
-3. Use smaller configurations (4+2) for quick testing
-4. Consider parallelizing test execution for CI/CD
+[gradle.properties](../gradle.properties) enables Gradle build cache, configuration cache, parallel execution, and a 2 GB JVM heap (`-Xmx2g`), keeping incremental `gradle test` runs to a few seconds.

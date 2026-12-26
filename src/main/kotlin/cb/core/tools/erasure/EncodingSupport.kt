@@ -33,23 +33,38 @@ internal fun sha256Hex(data: ByteArray): String {
     return HEX.formatHex(hash)
 }
 
+/** L1/L2-cache-friendly horizontal stripe size for multi-shard GF(256) region loops. */
+internal const val GF_STRIPE_SIZE = 16384
+
 /**
  * Generates the parity shards for a systematic Reed-Solomon code.
  *
- * Each of the [parityShards] outputs is produced a whole shard at a time via
- * `GaloisField.multiplyRegionInto` (one table lookup + XOR per byte). [parityMatrix]
- * is the Cauchy/MDS parity block from `RSMatrix`; [dataShards] must all be [shardSize]
- * bytes. This is the single copy of the parity-generation loop used by every encoder.
+ * Processes data shards in L1-cache-friendly horizontal stripes and uses a direct
+ * overwrite on the first data shard (`j == 0`) followed by multiply-accumulate for
+ * remaining data shards. [parityMatrix] is the Cauchy/MDS parity block from
+ * `RSMatrix`; [dataShards] must all be [shardSize] bytes.
  */
 internal fun encodeParityInto(
     parityMatrix: Array<IntArray>,
     dataShards: List<ByteArray>,
     parityShards: Int,
     shardSize: Int
-): List<ByteArray> = List(parityShards) { i ->
-    val parityShard = ByteArray(shardSize)
-    for (j in dataShards.indices) {
-        GaloisField.multiplyRegionInto(parityMatrix[i][j], dataShards[j], parityShard)
+): List<ByteArray> {
+    val result = List(parityShards) { ByteArray(shardSize) }
+    if (shardSize == 0 || dataShards.isEmpty()) return result
+
+    var offset = 0
+    while (offset < shardSize) {
+        val len = minOf(GF_STRIPE_SIZE, shardSize - offset)
+        for (i in 0 until parityShards) {
+            val parityRow = parityMatrix[i]
+            val dest = result[i]
+            GaloisField.multiplyRegion(parityRow[0], dataShards[0], offset, dest, offset, len)
+            for (j in 1 until dataShards.size) {
+                GaloisField.multiplyRegionInto(parityRow[j], dataShards[j], offset, dest, offset, len)
+            }
+        }
+        offset += len
     }
-    parityShard
+    return result
 }

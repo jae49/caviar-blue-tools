@@ -23,14 +23,22 @@ class SystematicRSEncoder {
      * @param config Encoding configuration
      * @return List of Shard objects with proper metadata
      */
-    fun encode(data: ByteArray, config: EncodingConfig): List<Shard> {
+    fun encode(data: ByteArray, config: EncodingConfig): List<Shard> =
+        encode(data, config, streamChunkIndex = null)
+
+    /**
+     * Internal overload that stamps [ShardMetadata.chunkIndex] at construction time
+     * so streaming callers avoid copying every [Shard] and [ShardMetadata] afterward.
+     */
+    internal fun encode(data: ByteArray, config: EncodingConfig, streamChunkIndex: Int?): List<Shard> {
         require(data.isNotEmpty()) { "Data cannot be empty" }
 
         val checksum = sha256Hex(data)
         val metadata = ShardMetadata(
             originalSize = data.size.toLong(),
             config = config,
-            checksum = checksum
+            checksum = checksum,
+            chunkIndex = streamChunkIndex
         )
 
         // Encode straight from source slices: the only per-shard allocation is the
@@ -38,7 +46,7 @@ class SystematicRSEncoder {
         // pad-whole-input or copy-each-chunk passes. The chunk count matches the old
         // pad+chunk path by the identity ceil(ceil(n/s)/d) == ceil(n/(s*d)).
         val chunkSize = config.shardSize * config.dataShards
-        val numChunks = (data.size + chunkSize - 1) / chunkSize
+        val numChunks = ((data.size - 1) / chunkSize) + 1
         val parityMatrix = RSMatrix.parityMatrix(config.dataShards, config.parityShards)
 
         val shards = ArrayList<Shard>(numChunks * config.totalShards)

@@ -109,4 +109,26 @@ class ReedSolomonEncoderTest {
         assertTrue(shards.all { it.metadata.config == firstMetadata.config })
         assertTrue(shards.all { it.metadata.checksum == firstMetadata.checksum })
     }
+
+    @Test
+    fun `test multi-chunk shards correctly classify data and parity shards`() {
+        val config = EncodingConfig(dataShards = 4, parityShards = 2, shardSize = 16)
+        // 3 chunks = 3 * 4 * 16 = 192 bytes
+        val data = ByteArray(192) { it.toByte() }
+
+        val shards = encoder.encode(data, config)
+
+        assertEquals(3 * config.totalShards, shards.size)
+        assertEquals(3 * config.dataShards, shards.count { it.isDataShard })
+        assertEquals(3 * config.parityShards, shards.count { it.isParityShard })
+        for (chunk in 0 until 3) {
+            val base = chunk * config.totalShards
+            for (local in 0 until config.dataShards) {
+                assertTrue(shards[base + local].isDataShard, "chunk $chunk shard $local should be data")
+            }
+            for (local in config.dataShards until config.totalShards) {
+                assertTrue(shards[base + local].isParityShard, "chunk $chunk shard $local should be parity")
+            }
+        }
+    }
 }

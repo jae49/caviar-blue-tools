@@ -21,6 +21,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
 import java.util.Base64
+import java.util.HexFormat
 
 /**
  * Metadata associated with each secret share for validation and reconstruction.
@@ -145,6 +146,7 @@ data class ShareMetadata(
         // SecureRandom is thread-safe, so a shared instance is safe here (unlike
         // MessageDigest, which must be created per-call — see computeSecretHash).
         private val secureRandom = SecureRandom()
+        private val HEX = HexFormat.of()
 
         /**
          * Computes SHA-256 hash of a secret.
@@ -174,7 +176,7 @@ data class ShareMetadata(
             val timestamp = System.currentTimeMillis()
             val randomBytes = ByteArray(9)
             secureRandom.nextBytes(randomBytes)
-            val randomHex = randomBytes.joinToString("") { "%02x".format(it) }
+            val randomHex = HEX.formatHex(randomBytes)
             return "$timestamp-$randomHex"
         }
 

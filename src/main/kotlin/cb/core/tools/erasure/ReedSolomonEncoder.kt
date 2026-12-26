@@ -26,4 +26,8 @@ class ReedSolomonEncoder {
     fun encode(data: ByteArray, config: EncodingConfig): List<Shard> {
         return systematicEncoder.encode(data, config)
     }
+
+    internal fun encode(data: ByteArray, config: EncodingConfig, streamChunkIndex: Int?): List<Shard> {
+        return systematicEncoder.encode(data, config, streamChunkIndex)
+    }
 }

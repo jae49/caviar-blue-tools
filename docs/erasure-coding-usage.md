@@ -1,368 +1,221 @@
-# Reed-Solomon Erasure Coding Library Usage Guide
+# Reed-Solomon Erasure Coding Usage Guide
 
 ## Overview
 
-The Reed-Solomon Erasure Coding library in `cb.core.tools.erasure` provides reliable data protection through redundancy. It allows you to encode data into multiple shards, where any subset of shards (equal to the original data size) can reconstruct the full data.
+The Reed-Solomon Erasure Coding module (`cb.core.tools.erasure`) protects data against shard loss by encoding input bytes into `dataShards` systematic data shards plus `parityShards` Cauchy parity shards over GF(256). Because a Cauchy parity matrix is Maximum Distance Separable (MDS), **any** `dataShards` valid shards per chunk out of `dataShards + parityShards` total can reconstruct the original data.
 
 ## Key Features
 
-- **Guaranteed reconstruction**: Recovers data from ANY k shards out of n total
-- **Matrix-based implementation**: Uses systematic Reed-Solomon with Vandermonde/Cauchy matrices
-- **Configurable redundancy**: Choose how many data and parity shards to create
-- **Efficient implementation**: Uses GF(256) arithmetic for fast encoding/decoding
-- **Streaming support**: Handle large files with memory-efficient streaming APIs
-- **Kotlin coroutines**: Full async support for non-blocking operations
-- **Robust error handling**: Comprehensive validation and error recovery
-- **Non-contiguous shard support**: Handle arbitrary shard combinations and indices
-- **Enhanced diagnostics**: Detailed error reporting and performance metrics
+- **Guaranteed any-k-of-n reconstruction**: Cauchy/MDS generator in [`RSMatrix`](erasure-coding-api.md#rsmatrix) with no shard-combination limitations.
+- **Systematic encoding**: Intact data shards are copied directly during decoding; GF(256) reconstruction runs only for missing data shards.
+- **High throughput**: Table-driven region multiplication, 8-byte word XOR fast path, L1/L2 cache striping, and per-erasure-pattern inverse matrix caching.
+- **Space-efficient small-file mode**: [`SpaceEfficientReedSolomonEncoder`](erasure-coding-space-efficiency.md) dynamically shrinks shard size for small payloads.
+- **Coroutines streaming**: Cold `Flow`-based `StreamingEncoder` and `StreamingDecoder` for large streams.
+- **SHA-256 verification**: Decoded output is verified against the checksum stored in `ShardMetadata`.
 
 ## Basic Usage
 
-### Simple Encoding and Decoding
+### Encoding and Decoding
 
 ```kotlin
-import cb.core.tools.erasure.ReedSolomonEncoder
 import cb.core.tools.erasure.ReedSolomonDecoder
+import cb.core.tools.erasure.ReedSolomonEncoder
 import cb.core.tools.erasure.models.EncodingConfig
 import cb.core.tools.erasure.models.ReconstructionResult
 
-// Configure encoding parameters
 val config = EncodingConfig(
-    dataShards = 4,    // Number of data shards
-    parityShards = 2   // Number of redundancy shards
+    dataShards = 4,    // Minimum shards needed per chunk (k)
+    parityShards = 2   // Redundancy shards per chunk (n - k)
 )
 
-// Create encoder and decoder
 val encoder = ReedSolomonEncoder()
 val decoder = ReedSolomonDecoder()
 
-// Encode data
 val originalData = "Hello, World!".toByteArray()
 val shards = encoder.encode(originalData, config)
 
-// Simulate loss of some shards (keeping minimum required)
-val availableShards = shards.take(4)  // Keep only 4 out of 6 shards
+// Lose any 2 shards (keeping 4 out of 6) — contiguous or non-contiguous
+val nonContiguousShards = listOf(shards[1], shards[2], shards[4], shards[5])
 
-// Decode from available shards
-when (val result = decoder.decode(availableShards)) {
-    is ReconstructionResult.Success -> {
-        val reconstructedData = result.data
-        println("Reconstructed: ${String(reconstructedData)}")
-    }
-    is ReconstructionResult.Failure -> {
-        println("Failed: ${result.error}")
+if (decoder.canReconstruct(nonContiguousShards, config)) {
+    when (val result = decoder.decode(nonContiguousShards)) {
+        is ReconstructionResult.Success -> {
+            println("Reconstructed: ${String(result.data)}")
+            println("Strategy: ${result.diagnostics?.decodingStrategy}")
+            println("Shards used: ${result.diagnostics?.usedShardIndices}")
+        }
+        is ReconstructionResult.Failure -> {
+            println("Failed (${result.error}): ${result.message}")
+        }
+        is ReconstructionResult.Partial -> {
+            println("Partial recovery: ${result.recoveredBytes}/${result.totalBytes}")
+        }
     }
 }
-
-// Advanced: Decode from non-contiguous shards
-val nonContiguousShards = listOf(shards[1], shards[2], shards[4], shards[5])
-val result2 = decoder.decode(nonContiguousShards) // Works with ANY k shards!
 ```
+
+### Multi-Chunk Payloads
+
+Inputs larger than `config.shardSize * config.dataShards` are automatically split into chunks of `config.totalShards` shards each:
+
+- Shard indices are global: `chunkIndex * config.totalShards + localIndex`.
+- `shard.isDataShard` is `true` whenever `(shard.index % config.totalShards) < config.dataShards`.
+- `decoder.decode(availableShards)` accepts shards in **any order** (including out-of-order chunks) as long as **every** chunk has at least `config.dataShards` distinct shards.
 
 ### Streaming Large Files
 
+Use `StreamingEncoder.encodeChunked` paired with `StreamingDecoder.decodeStream` to process large files without loading the whole file into memory:
+
 ```kotlin
-import cb.core.tools.erasure.stream.StreamingEncoder
+import cb.core.tools.erasure.models.EncodingConfig
 import cb.core.tools.erasure.stream.StreamingDecoder
-import kotlinx.coroutines.flow.toList
+import cb.core.tools.erasure.stream.StreamingEncoder
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import java.io.File
 
 runBlocking {
-    val config = EncodingConfig(dataShards = 8, parityShards = 4)
-    
-    // Encode a large file
-    val encoder = StreamingEncoder()
-    val inputFile = File("large-video.mp4")
-    
-    inputFile.inputStream().use { input ->
-        val shardFlow = encoder.encodeStream(input, config)
-        val allShards = shardFlow.toList()
-        
-        // Save shards to files
-        allShards.forEachIndexed { index, shard ->
-            File("shard_$index.dat").writeBytes(shard.data)
-        }
-    }
-    
-    // Later, reconstruct from available shards
-    val decoder = StreamingDecoder()
-    val availableShards = loadAvailableShards() // Load from disk
-    
-    val outputFile = File("reconstructed-video.mp4")
-    outputFile.outputStream().use { output ->
-        decoder.decodeStream(flowOf(availableShards))
-            .collect { chunk ->
-                output.write(chunk)
+    val config = EncodingConfig(dataShards = 8, parityShards = 4, shardSize = 8192)
+    val streamEncoder = StreamingEncoder()
+    val streamDecoder = StreamingDecoder()
+
+    // Chunk size aligned with one RS chunk (8 * 8192 = 64 KB)
+    val streamChunkSize = config.dataShards * config.shardSize
+
+    File("input.bin").inputStream().use { input ->
+        File("recovered.bin").outputStream().use { output ->
+            // Simulate dropping 2 shards from every streamed chunk
+            val survivedShards = streamEncoder
+                .encodeChunked(input, streamChunkSize, config)
+                .map { chunkShards -> chunkShards.drop(2) }
+
+            streamDecoder.decodeStream(survivedShards).collect { decodedChunk ->
+                output.write(decodedChunk)
             }
+        }
     }
 }
 ```
 
-## Configuration Options
+**Tip:** `StreamingEncoder.encodeStream(input, config)` emits a flat `Flow<Shard>` stamped with `chunkIndex` (using a buffer size configured via `setBufferSize`, default 1 MB). When feeding `StreamingDecoder.decodeStream`, prefer `encodeChunked` so each emitted `List<Shard>` maps cleanly to a stream chunk.
 
-### EncodingConfig Parameters
+## Choosing Configuration Values
 
 ```kotlin
 data class EncodingConfig(
-    val dataShards: Int,        // Number of data shards (minimum needed for reconstruction)
-    val parityShards: Int,      // Number of redundancy shards
-    val shardSize: Int = 8192   // Size of each shard in bytes
+    val dataShards: Int,        // > 0
+    val parityShards: Int,      // > 0, dataShards + parityShards <= 256
+    val shardSize: Int = 8192   // > 0 (bytes per shard)
 )
 ```
 
-**Important constraints:**
-- `dataShards` must be > 0
-- `parityShards` must be > 0
-- `totalShards` (dataShards + parityShards) must be ≤ 256 (GF(256) limitation)
+| Use Case | `dataShards` | `parityShards` | Storage Overhead | Max Lost Shards |
+|---|---|---|---|---|
+| High reliability | 4 | 4 | 100% | 4 of 8 (50%) |
+| Balanced | 8 | 4 | 50% | 4 of 12 (33%) |
+| Space efficient | 10 | 2 | 20% | 2 of 12 (17%) |
+| Distributed storage | 16 | 8 | 50% | 8 of 24 (33%) |
 
-### Choosing Configuration Values
-
-| Use Case | Data Shards | Parity Shards | Notes |
-|----------|-------------|---------------|-------|
-| High reliability | 4 | 4 | Can lose 50% of shards |
-| Balanced | 8 | 4 | Can lose 33% of shards |
-| Space efficient | 10 | 2 | Can lose 16% of shards |
-| Distributed storage | 16 | 8 | Good for cloud storage |
-
-## Advanced Usage
-
-### Performance-Optimized Encoding
+For small payloads where fixed 8 KB shards would create excessive padding overhead, use `SpaceEfficientReedSolomonEncoder` (see the [Space Efficiency Guide](erasure-coding-space-efficiency.md)):
 
 ```kotlin
-import cb.core.tools.erasure.performance.OptimizedReedSolomonEncoder
+import cb.core.tools.erasure.SpaceEfficientReedSolomonEncoder
 
-// Use optimized encoder for better performance
-val encoder = OptimizedReedSolomonEncoder()
-try {
-    val shards = encoder.encode(data, config)
-    // Process shards
-} finally {
-    encoder.shutdown() // Clean up thread pool
-}
+val encoder = SpaceEfficientReedSolomonEncoder()
+val shards = encoder.encode(smallData, EncodingConfig(dataShards = 4, parityShards = 2))
+// Decodes with the standard ReedSolomonDecoder
+val result = ReedSolomonDecoder().decode(shards.take(4))
 ```
 
-### Robust Decoding with Validation
+## Error Handling and Diagnostics
 
-```kotlin
-import cb.core.tools.erasure.performance.RobustReedSolomonDecoder
-
-val decoder = RobustReedSolomonDecoder()
-
-// Check if reconstruction is possible before attempting
-if (decoder.canReconstruct(availableShards, originalConfig)) {
-    val result = decoder.decode(availableShards)
-    // Handle result
-}
-```
-
-### Custom Shard Management
-
-```kotlin
-// Example: Store shards in different locations
-class DistributedShardManager {
-    fun distributeShards(shards: List<Shard>) {
-        shards.forEach { shard ->
-            when {
-                shard.isDataShard -> saveToLocalStorage(shard)
-                shard.isParityShard -> saveToCloudStorage(shard)
-            }
-        }
-    }
-    
-    fun gatherAvailableShards(): List<Shard> {
-        val localShards = loadFromLocalStorage()
-        val cloudShards = loadFromCloudStorage()
-        return (localShards + cloudShards).sortedBy { it.index }
-    }
-}
-```
-
-## Error Handling
-
-The library provides detailed error information through `ReconstructionError`:
-
-```kotlin
-when (result) {
-    is ReconstructionResult.Failure -> {
-        when (result.error) {
-            ReconstructionError.INSUFFICIENT_SHARDS -> 
-                println("Not enough shards available")
-            ReconstructionError.CORRUPTED_SHARDS -> 
-                println("Checksum verification failed")
-            ReconstructionError.INVALID_CONFIGURATION -> 
-                println("Shard metadata inconsistent")
-            ReconstructionError.MATH_ERROR -> 
-                println("Mathematical computation failed")
-            ReconstructionError.INCOMPATIBLE_SHARDS -> 
-                println("Shards from different encoding operations")
-            ReconstructionError.MATRIX_INVERSION_FAILED -> 
-                println("Unable to solve linear system for reconstruction")
-        }
-        // Additional error details in result.message
-    }
-}
-```
-
-### Enhanced Diagnostics
-
-The library now provides detailed reconstruction diagnostics:
+`ReedSolomonDecoder.decode` validates inputs and returns structured `ReconstructionError` values:
 
 ```kotlin
 when (val result = decoder.decode(availableShards)) {
     is ReconstructionResult.Success -> {
-        val diagnostics = result.diagnostics
-        println("Strategy used: ${diagnostics?.decodingStrategy}")
-        println("Shards used: ${diagnostics?.shardsUsed}")
-        println("Performance: ${diagnostics?.performance?.totalTimeMs} ms")
+        val data = result.data
+        val strategy = result.diagnostics?.decodingStrategy // FAST_PATH_ALL_DATA or MATRIX_INVERSION
+        val usedIndices = result.diagnostics?.usedShardIndices
     }
-    is ReconstructionResult.Failure -> {
-        val diagnostics = result.diagnostics
-        println("Failed at stage: ${diagnostics?.failureStage}")
-        println("Shards analyzed: ${diagnostics?.shardsAnalyzed}")
+    is ReconstructionResult.Failure -> when (result.error) {
+        ReconstructionError.INSUFFICIENT_SHARDS ->
+            println("One or more chunks have fewer than dataShards distinct shards")
+        ReconstructionError.CORRUPTED_SHARDS ->
+            println("Checksum verification failed or conflicting duplicate shards detected")
+        ReconstructionError.INCOMPATIBLE_SHARDS ->
+            println("Shards come from different encoding operations (metadata mismatch)")
+        ReconstructionError.SHARD_SIZE_MISMATCH ->
+            println("One or more shards do not match config.shardSize")
+        ReconstructionError.INVALID_SHARD_INDEX ->
+            println("One or more shard indices are out of bounds for originalSize/config")
+        ReconstructionError.INVALID_CONFIGURATION ->
+            println("Invalid metadata configuration: ${result.message}")
+        ReconstructionError.MATRIX_INVERSION_FAILED,
+        ReconstructionError.MATH_ERROR ->
+            println("Decoding computation error: ${result.message}")
+        else -> println("Decode failed: ${result.error}")
     }
+    is ReconstructionResult.Partial -> Unit
 }
 ```
 
-## Performance Considerations
+## Performance Characteristics
 
-### Memory Usage
+Measured on JDK 25 (`gradle slowTests`, 1 MB–4 MB payloads):
 
-- Each shard requires `shardSize` bytes of memory
-- Total memory ≈ `dataSize + (totalShards * shardSize)`
-- Use streaming APIs for files larger than available memory
+| Scenario | Typical Throughput |
+|---|---|
+| Encode (`4+2`, 1 MB) | ~650 MB/s |
+| Encode (`8+4`, 4 MB) | ~550 MB/s |
+| Decode (`10+6`, 1 MB, 2–3 erasures) | ~960–1,650 MB/s |
+| Decode (`10+6`, 1 MB, 6 erasures / max) | ~815 MB/s |
+| Decode (all data shards present) | Fast-path direct `System.arraycopy` |
 
-### CPU Usage
+### Practical Tips
 
-- Encoding: O(dataSize × parityShards)
-- Decoding: O(dataSize × erasures) where erasures ≤ parityShards
-- Use `OptimizedReedSolomonEncoder` for parallel processing
+1. **Prefer data shards when > k shards are available**: `ReedSolomonDecoder` automatically prioritizes intact data shards over parity shards and only runs GF(256) reconstruction for missing data shards.
+2. **Use streaming for large files**: Avoids holding the full input and all shards in heap simultaneously.
+3. **Use `SpaceEfficientReedSolomonEncoder` for small files**: Keeps storage overhead close to `parityShards / dataShards`.
+4. **Store `ShardMetadata` alongside shards**: `originalSize`, `config`, and `checksum` are required to reassemble and verify shards on recovery.
 
-### Benchmarks
-
-Typical performance on modern hardware:
-- Small data (< 1MB): 50-100 MB/s
-- Large data (> 10MB): 100-200 MB/s
-- Streaming: Limited by I/O speed
-- Non-contiguous shards: Similar performance to contiguous shards
-
-### Performance Characteristics by Shard Pattern
-
-| Shard Pattern | Performance Impact | Notes |
-|--------------|-------------------|-------|
-| All data shards | Fastest (fast-path) | Direct copy, no computation |
-| Contiguous k shards | Fast | Optimized matrix operations |
-| Non-contiguous shards | Fast | Full RS decoding, well-optimized |
-| Maximum erasures | Slower | More computation required |
-
-## Shard Combination Patterns
-
-The Reed-Solomon implementation guarantees reconstruction from ANY valid combination of k shards:
+## Example: File Protection Service
 
 ```kotlin
-// Example: 8 data shards + 4 parity shards (total 12), need any 8 to reconstruct
-val config = EncodingConfig(8, 4)
+import cb.core.tools.erasure.ReedSolomonDecoder
+import cb.core.tools.erasure.ReedSolomonEncoder
+import cb.core.tools.erasure.models.EncodingConfig
+import cb.core.tools.erasure.models.ReconstructionResult
+import cb.core.tools.erasure.models.Shard
+import cb.core.tools.erasure.models.ShardMetadata
+import java.io.File
 
-// ALL these patterns work:
-
-// Pattern 1: Missing some data shards
-val pattern1 = listOf(0, 1, 2, 3, 8, 9, 10, 11) // Missing shards 4-7 ✓
-
-// Pattern 2: Missing all data shards (using only parity)
-val pattern2 = listOf(8, 9, 10, 11) + listOf(0, 1, 2, 3) // Parity + some data ✓
-
-// Pattern 3: Non-contiguous selection
-val pattern3 = listOf(1, 2, 4, 5, 7, 8, 10, 11) // Missing 0, 3, 6, 9 ✓
-
-// Pattern 4: Every other shard
-val pattern4 = (0..11).filter { it % 2 == 0 } + listOf(1, 3) // Even shards + 2 odd ✓
-
-// All patterns work equally well!
-val result = decoder.decode(shardsMatchingPattern)
-```
-
-### Optimal Shard Selection Strategy
-
-When you have more than k shards available, consider these strategies:
-
-1. **Prefer data shards**: If all data shards are available, use them for fastest decoding
-2. **Minimize gaps**: Contiguous shards may have slightly better cache performance
-3. **Load balance**: Distribute reads across storage locations
-4. **Prioritize reliability**: Keep extra shards as backup during reconstruction
-
-## Best Practices
-
-1. **Choose appropriate shard counts**: Balance between reliability and storage overhead
-2. **Use streaming for large files**: Prevents memory exhaustion
-3. **Verify checksums**: Always check reconstruction success
-4. **Store metadata separately**: Keep shard configuration for recovery
-5. **Test recovery scenarios**: Ensure your configuration meets reliability needs
-6. **Handle any shard combination**: The decoder now supports all valid k-of-n combinations
-7. **Monitor performance**: Use diagnostics to track reconstruction efficiency
-
-## Example: Complete File Protection System
-
-```kotlin
-class FileProtectionSystem(
-    private val config: EncodingConfig = EncodingConfig(
-        dataShards = 8,
-        parityShards = 4
-    )
+class FileProtectionService(
+    private val config: EncodingConfig = EncodingConfig(dataShards = 8, parityShards = 4)
 ) {
     private val encoder = ReedSolomonEncoder()
     private val decoder = ReedSolomonDecoder()
-    
-    fun protectFile(inputPath: String, outputDir: String) {
-        val file = File(inputPath)
-        val data = file.readBytes()
-        
-        // Encode file
-        val shards = encoder.encode(data, config)
-        
-        // Save shards and metadata
-        val metadataFile = File(outputDir, "metadata.json")
-        metadataFile.writeText(Json.encodeToString(
-            FileMetadata(
-                originalName = file.name,
-                originalSize = file.length(),
-                config = config,
-                checksum = shards.first().metadata.checksum
-            )
-        ))
-        
-        shards.forEachIndexed { index, shard ->
-            File(outputDir, "shard_$index.dat").writeBytes(shard.data)
+
+    fun protectFile(inputFile: File, outputDir: File): ShardMetadata {
+        outputDir.mkdirs()
+        val shards = encoder.encode(inputFile.readBytes(), config)
+        shards.forEach { shard ->
+            File(outputDir, "shard_${shard.index}.dat").writeBytes(shard.data)
         }
+        return shards.first().metadata
     }
-    
-    fun recoverFile(shardDir: String, outputPath: String): Boolean {
-        // Load metadata
-        val metadata = Json.decodeFromString<FileMetadata>(
-            File(shardDir, "metadata.json").readText()
-        )
-        
-        // Load available shards
-        val shards = File(shardDir).listFiles { file ->
-            file.name.startsWith("shard_") && file.name.endsWith(".dat")
+
+    fun recoverFile(shardDir: File, metadata: ShardMetadata, outputFile: File): Boolean {
+        val shards = shardDir.listFiles { f ->
+            f.name.startsWith("shard_") && f.name.endsWith(".dat")
         }?.mapNotNull { file ->
             val index = file.name.removePrefix("shard_").removeSuffix(".dat").toIntOrNull()
-            index?.let {
-                Shard(
-                    index = it,
-                    data = file.readBytes(),
-                    metadata = ShardMetadata(
-                        originalSize = metadata.originalSize,
-                        config = metadata.config,
-                        checksum = metadata.checksum
-                    )
-                )
-            }
+            index?.let { Shard(index = it, data = file.readBytes(), metadata = metadata) }
         } ?: emptyList()
-        
-        // Attempt recovery
+
         return when (val result = decoder.decode(shards)) {
             is ReconstructionResult.Success -> {
-                File(outputPath).writeBytes(result.data)
+                outputFile.writeBytes(result.data)
                 true
             }
             else -> false
@@ -371,55 +224,8 @@ class FileProtectionSystem(
 }
 ```
 
-## Troubleshooting Guide
-
-### Common Issues and Solutions
-
-1. **"CORRUPTED_SHARDS" error with valid shards**
-   - **Cause**: Checksum verification failed
-   - **Solution**: Ensure shards haven't been modified during storage/transmission
-   - **Prevention**: Use secure storage and verify checksums regularly
-
-2. **"INSUFFICIENT_SHARDS" error**
-   - **Cause**: Not enough shards available for reconstruction (need at least k)
-   - **Solution**: Gather more shards from backup locations
-   - **Prevention**: Store shards redundantly across multiple locations
-
-3. **"MATRIX_INVERSION_FAILED" error**
-   - **Cause**: Linear system cannot be solved (extremely rare)
-   - **Solution**: Verify shards are from the same encoding operation
-   - **Prevention**: Don't mix shards from different encoding operations
-
-4. **Performance considerations**
-   - **Standard encoding**: 25-50 MB/s typical
-   - **Optimized encoding**: 25-175 MB/s with parallelization
-   - **Tip**: Use `OptimizedReedSolomonEncoder` for large data sets
-
-### Migration Guide
-
-If you're upgrading from a previous version:
-
-1. **API Compatibility**: All existing APIs remain unchanged
-2. **Behavior Changes**: 
-   - Shard combinations that previously failed now work
-   - Error messages are more detailed
-   - Performance metrics are available in results
-3. **No Code Changes Required**: Existing code will work without modification
-4. **New Features Available**: 
-   - Access diagnostics through `result.diagnostics`
-   - Use advanced decoding options in `EncodingConfig`
-
 ## Mathematical Background
 
-The Reed-Solomon implementation uses systematic encoding based on:
-
-- **Vandermonde or Cauchy matrices** for encoding
-- **Matrix inversion** in GF(256) for solving linear systems
-- **Gaussian elimination** for arbitrary shard combinations
-- **Galois Field arithmetic** for all mathematical operations
-
-This approach guarantees reconstruction from ANY k valid shards out of n total, providing true Reed-Solomon erasure coding properties.
-
-## Conclusion
-
-The Reed-Solomon Erasure Coding library provides a robust solution for data protection through redundancy. Using systematic matrix-based encoding, it guarantees reconstruction from ANY k valid shards out of n total, ensuring you can confidently build distributed storage systems, protect important files, or implement fault-tolerant data transmission with excellent performance and mathematical reliability.
+- **Finite field**: $\text{GF}(2^8)$ with primitive polynomial $x^8 + x^4 + x^3 + x^2 + 1$ (`0x11d`).
+- **Generator matrix**: Systematic `[I_k | C]` where `C` is a Cauchy matrix $C_{i,j} = (i \oplus (m + j))^{-1}$ (`i in 0 until m`, `j in 0 until k`). Every square submatrix of a Cauchy matrix is invertible over GF(256), guaranteeing the MDS property for all valid configurations up to $k + m \le 256$.
+- **Decoding**: Gaussian elimination in GF(256) inverts the selected $k \times k$ submatrix once per unique erasure pattern across chunks, followed by region multiply-accumulate for missing data shards only.

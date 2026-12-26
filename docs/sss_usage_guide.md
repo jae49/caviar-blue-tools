@@ -151,22 +151,26 @@ val share3 = shareMap[3]
 
 ### Share Serialization
 
-Shares can be serialized for storage or transmission:
+Shares serialize to a Base64-delimited v3.0 string (`SSS_3.0_<index>_<metadata>_<data>_<hash>`):
 
 ```kotlin
-// Serialize share to Base64
+// Serialize share to Base64 (v3.0 format with SHA-256 integrity hash)
 val encodedShare = share.toBase64()
 
 // Store or transmit the encoded share
 saveToFile(encodedShare)
 
-// Later, deserialize the share
+// Later, deserialize the share (v3.0 and v2.0 formats require a valid integrity hash)
 val decodedShare = SecretShare.fromBase64(encodedShare)
+
+// Legacy v1.0 shares lack integrity hashes and are rejected by default to prevent
+// downgrade attacks. Opt in explicitly only when migrating trusted v1.0 shares:
+val legacyShare = SecretShare.fromBase64(legacyV1Encoded, allowLegacyV1 = true)
 ```
 
 ### Metadata Validation
 
-Use metadata to ensure shares are compatible:
+Pass the saved `ShareMetadata` into `reconstruct` to ensure shares match the expected split operation:
 
 ```kotlin
 val splitResult = sss.split(secret, config).getOrThrow()
@@ -175,10 +179,11 @@ val metadata = splitResult.metadata
 // Later, when reconstructing
 val reconstructResult = sss.reconstruct(shares, metadata)
 
-// The metadata ensures:
-// - Shares are from the same split operation
-// - The reconstructed secret matches the original hash
-// - Configuration parameters are consistent
+// Passing metadata ensures:
+// - Shares are from the same split operation (matching shareSetId and random-salt commitment)
+// - Configuration parameters (threshold, totalShares, secretSize) match expectations
+// Note: v3+ metadata stores SHA-256(random salt), not SHA-256(secret), so no
+// secret-derived hash is exposed to below-threshold share holders.
 ```
 
 ## Best Practices
@@ -408,12 +413,7 @@ when (result) {
         }
     }
     is SSSResult.PartialReconstruction -> {
-        // Some shares are invalid but might still reconstruct
-        if (result.canReconstruct) {
-            // Try with valid shares only
-            val validShares = result.validShares
-            sss.reconstruct(validShares)
-        }
+        // Reserved in the sealed result hierarchy (not currently emitted by split/reconstruct)
     }
 }
 ```
@@ -440,18 +440,17 @@ Error messages are sanitized to prevent information leakage:
 
 ### Benchmarks
 
-Performance varies based on secret size and configuration:
+Measured on JDK 25 (`gradle slowTests`, `PerformanceBaselineTest`, 3-of-5 configuration):
 
 | Secret Size | Shares (k/n) | Split Time | Reconstruct Time |
 |------------|--------------|------------|------------------|
-| 256 bytes  | 3/5         | ~2 ms      | ~1 ms           |
-| 512 bytes  | 3/5         | ~4 ms      | ~2 ms           |
-| 1024 bytes | 3/5         | ~8 ms      | ~4 ms           |
-| 256 bytes  | 10/20       | ~5 ms      | ~3 ms           |
+| 100 bytes  | 3/5         | ~23 μs     | ~10 μs          |
+| 500 bytes  | 3/5         | ~57 μs     | ~13 μs          |
+| 1024 bytes | 3/5         | ~81 μs     | ~9 μs           |
 
 ### Optimization Tips
 
-1. **Reuse SSS Instance**: The ShamirSecretSharing instance is thread-safe
+1. **Reuse SSS Instance**: The `ShamirSecretSharing` instance is thread-safe
    ```kotlin
    // Good - reuse instance
    class MyService {
@@ -465,7 +464,10 @@ Performance varies based on secret size and configuration:
 
 2. **Batch Operations**: Process multiple secrets efficiently
    ```kotlin
-   fun splitMultipleSecrets(secrets: List<ByteArray>, config: SSSConfig): List<SSSResult<SplitResult>> {
+   fun splitMultipleSecrets(
+       secrets: List<ByteArray>,
+       config: SSSConfig
+   ): List<SSSResult<ShamirSecretSharing.SplitResult>> {
        val sss = ShamirSecretSharing()
        return secrets.map { secret ->
            sss.split(secret, config)

@@ -98,7 +98,12 @@ class ShamirSecretSharing(
      * @return Success with shares and metadata, or Failure with error details
      */
     fun split(secret: String, config: SSSConfig): SSSResult<SplitResult> {
-        return split(secret.toByteArray(Charsets.UTF_8), config)
+        val secretBytes = secret.toByteArray(Charsets.UTF_8)
+        return try {
+            split(secretBytes, config)
+        } finally {
+            SecureMemory.clear(secretBytes)
+        }
     }
     
     /**

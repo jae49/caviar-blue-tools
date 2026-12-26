@@ -19,6 +19,7 @@ package cb.core.tools.sss
 import cb.core.tools.erasure.math.GaloisField
 import cb.core.tools.sss.crypto.PolynomialGenerator
 import cb.core.tools.sss.models.*
+import cb.core.tools.sss.security.SecureMemory
 import cb.core.tools.sss.validation.ConfigValidator
 
 /**
@@ -50,53 +51,47 @@ class SecretSplitter(
             return SSSResult.Failure(validationResult.error, validationResult.message, validationResult.cause)
         }
 
-        // Generate polynomials for each byte of the secret
-        val polynomials = polynomialGenerator.generateCoefficientsForSecret(secret, config)
+        // Generate flat byte-major polynomial coefficients for all bytes of the secret
+        val flatCoefficients = polynomialGenerator.generateFlatCoefficientsForSecret(secret, config)
         
         try {
             // Create metadata for validation
             val metadata = ShareMetadata.create(secret, config)
             
             // Create shares by evaluating polynomials at x = 1, 2, ..., n
-            val shares = createShares(polynomials, config, metadata)
+            val shares = createShares(flatCoefficients, secret.size, config, metadata)
             
             return SSSResult.Success(SplitResult(shares, metadata))
         } finally {
-            // Clear polynomial coefficients from memory
-            polynomials.forEach { coefficients ->
-                // Clear the coefficient array (contains secret as first coefficient)
-                for (i in coefficients.indices) {
-                    coefficients[i] = 0
-                }
-            }
+            // Clear polynomial coefficients (including secret constant terms) from memory
+            SecureMemory.clear(flatCoefficients)
         }
     }
     
     /**
-     * Creates shares by evaluating polynomials at different points.
-     * 
-     * For each share index i (from 1 to n), evaluates all byte polynomials
-     * at x = i to create the share's data.
-     * 
-     * @param polynomials List of coefficient arrays, one per secret byte
-     * @param config The SSS configuration
-     * @return List of created shares
+     * Creates shares by evaluating flat byte-major polynomials at x = 1, 2, ..., n.
      */
     private fun createShares(
-        polynomials: List<IntArray>,
+        flatCoefficients: ByteArray,
+        secretSize: Int,
         config: SSSConfig,
         metadata: ShareMetadata
     ): List<SecretShare> {
-        val shares = mutableListOf<SecretShare>()
+        val threshold = config.threshold
+        val shares = ArrayList<SecretShare>(config.totalShares)
         
         // Create shares for indices 1 through totalShares
         for (shareIndex in 1..config.totalShares) {
-            val shareData = ByteArray(polynomials.size)
+            val shareData = ByteArray(secretSize)
             
-            // Evaluate each polynomial at x = shareIndex
-            for ((byteIndex, coefficients) in polynomials.withIndex()) {
-                val value = GaloisField.evaluatePolynomial(coefficients, shareIndex)
-                shareData[byteIndex] = value.toByte()
+            // Evaluate each byte's polynomial at x = shareIndex using pre-indexed mulTable[shareIndex]
+            for (byteIndex in 0 until secretSize) {
+                shareData[byteIndex] = GaloisField.evaluateFlatPolynomial(
+                    flatCoefficients,
+                    byteIndex * threshold,
+                    threshold,
+                    shareIndex
+                )
             }
             
             shares.add(SecretShare(

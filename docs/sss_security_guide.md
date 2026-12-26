@@ -130,13 +130,17 @@ fun constantTimeEquals(a: ByteArray?, b: ByteArray?): Boolean {
 ```kotlin
 fun clear(data: ByteArray?, passes: Int = 3) {
     if (data == null || data.isEmpty()) return
-    
+
+    val rng = ThreadLocalRandom.current()
     repeat(passes) { pass ->
         when (pass % 3) {
-            0 -> secureRandom.nextBytes(data)  // Random
-            1 -> Arrays.fill(data, 0xFF.toByte())  // Ones
-            2 -> Arrays.fill(data, 0x00.toByte())  // Zeros
+            0 -> rng.nextBytes(data)          // Random overwrite (lock-free)
+            1 -> Arrays.fill(data, 0xFF.toByte()) // Ones
+            2 -> Arrays.fill(data, 0x00.toByte()) // Zeros
         }
+    }
+    if (passes <= 0 || (passes - 1) % 3 != 2) {
+        Arrays.fill(data, 0x00.toByte())
     }
 }
 ```
@@ -165,23 +169,26 @@ val subset = shares.take(2)
 > From v3, that field is a **commitment to a fresh random salt**
 > (`SHA-256(random 32-byte salt)`), generated per split. It is independent of the
 > secret, so it leaks nothing, while still giving every share of one split the same
-> matching tag. v1/v2 shares (which carry the secret hash) remain readable.
+> matching tag. v2 shares remain readable; unauthenticated legacy v1.0 shares are
+> rejected by default and require passing `allowLegacyV1 = true` to
+> `SecretShare.fromBase64` to prevent downgrade attacks.
 
-### Verifiable Secret Sharing
+### Share Integrity and Binding
 
 Each share includes:
-- **Data Hash**: SHA-256(index || data || shareSetId) — per-share integrity
-- **Commitment**: SHA-256(random per-split salt) — a secret-independent matching tag
-  (v1/v2 shares carry SHA-256 of the secret here instead)
+- **Data Hash**: Canonical length-prefixed SHA-256 over `(index, threshold, totalShares, secretSize, secretHash, shareSetId, data)` — detects corruption or tampering of both share bytes and metadata fields
+- **Commitment**: `SHA-256(random 32-byte per-split salt)` — a secret-independent matching tag
+  (legacy v1/v2 shares carry SHA-256 of the secret here instead)
 - **Share Set ID**: Unique, cryptographically random identifier for the split operation
+- **Index bounds validation**: `ShareValidator` rejects any share whose index falls outside `1..metadata.totalShares`
 
 This enables:
-1. Detection of any bit-level corruption (via the per-share data hash)
-2. Verification that shares belong together (matching commitment + share-set ID)
+1. Detection of bit-level corruption and metadata tampering (via the per-share data hash)
+2. Verification that shares belong to the same split operation (matching commitment, share-set ID, and optional caller-supplied `ShareMetadata`)
 
 Note: because no secret-derived value is stored, reconstruction is not verified
 against a hash of the secret. That check is unnecessary — the per-share data hash
-already guarantees each contributing share is intact, and the MDS interpolation then
+already verifies each contributing share is intact, and Lagrange interpolation then
 reconstructs the unique secret determined by those shares.
 
 ### Secure Randomness
@@ -195,12 +202,12 @@ fun testCoefficientRandomness() {
     val coefficients = mutableListOf<Int>()
     
     repeat(10000) {
-        val poly = generator.generate(secret, config)
-        coefficients.addAll(poly.coefficients.drop(1))
+        val poly = generator.generateCoefficients(42.toByte(), config)
+        coefficients.addAll(poly.drop(1))
     }
     
     val chiSquare = calculateChiSquare(coefficients)
-    assert(chiSquare < criticalValue)  // 95% confidence
+    assert(chiSquare < criticalValue)
 }
 ```
 
@@ -217,12 +224,8 @@ fun testCoefficientRandomness() {
    }
    ```
 
-2. **Fail-Safe Defaults**
-   ```kotlin
-   data class SSSConfig(
-       val useSecureRandom: Boolean = true  // Secure by default
-   )
-   ```
+2. **Always-On Cryptographic RNG**
+   - `PolynomialGenerator` always draws polynomial coefficients from `SecureRandomGenerator` (`java.security.SecureRandom`). *(Note: `SSSConfig.useSecureRandom` defaults to `true` and is retained for API compatibility; non-secure RNG is never used on the split path.)*
 
 3. **Resource Cleanup**
    ```kotlin
@@ -414,9 +417,7 @@ class SecureShareDistribution {
    - For larger secrets, use hybrid approach
    - Split encryption key, not the data itself
 
-3. **No Authentication**: Shares don't include authentication tags
-   - Consider adding HMAC for share authentication
-   - Use secure channels for share distribution
+3. **No Keyed Authentication (MAC / Signature)**: `SecretShare.dataHash` is an unkeyed SHA-256 integrity hash. It detects accidental corruption and naive modification, but an attacker with write access to a share could replace both its data and `dataHash` unless shares are additionally protected by a keyed MAC (e.g., HMAC-SHA-256), AEAD encryption, or digital signatures.
 
 ### Theoretical Limitations
 
@@ -429,9 +430,7 @@ class SecureShareDistribution {
    - Storage overhead: n × secret size
    - Network overhead for distribution
 
-3. **No Share Verification**: Cannot verify share validity without reconstruction
-   - Invalid shares detected only during reconstruction
-   - Consider Verifiable Secret Sharing (VSS) for this property
+3. **Not Cryptographic VSS (Feldman/Pedersen)**: While `share.verifyIntegrity()` and `sss.validateShares(shares)` detect corruption and mismatched metadata before reconstruction, there is no zero-knowledge polynomial commitment proving that a freshly forged share (with a recomputed `dataHash`) lies on the dealer's original polynomial. Use authenticated storage/transport or a VSS scheme if you must defend against malicious dealers or active share forgery.
 
 ## Security Checklist
 

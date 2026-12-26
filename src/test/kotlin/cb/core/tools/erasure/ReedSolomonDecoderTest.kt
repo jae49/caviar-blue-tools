@@ -149,4 +149,96 @@ class ReedSolomonDecoderTest {
             )
         }
     }
+
+    @Test
+    fun `test multi-chunk decoding succeeds when shards arrive out of chunk order`() {
+        val config = EncodingConfig(dataShards = 4, parityShards = 2, shardSize = 16)
+        val originalData = ByteArray(180) { (it * 7).toByte() } // 3 chunks
+        val shards = encoder.encode(originalData, config)
+
+        // Reverse chunk order and drop 2 shards per chunk (including data shards)
+        val chunk0 = shards.subList(0, 6).filterIndexed { i, _ -> i !in setOf(0, 2) }
+        val chunk1 = shards.subList(6, 12).filterIndexed { i, _ -> i !in setOf(1, 3) }
+        val chunk2 = shards.subList(12, 18).filterIndexed { i, _ -> i !in setOf(0, 5) }
+        val outOfOrder = chunk2 + chunk0 + chunk1
+
+        assertTrue(decoder.canReconstruct(outOfOrder, config))
+        val result = decoder.decode(outOfOrder)
+        assertTrue(result is ReconstructionResult.Success)
+        assertTrue(originalData.contentEquals((result as ReconstructionResult.Success).data))
+    }
+
+    @Test
+    fun `test multi-chunk canReconstruct and decode fail when any chunk lacks k shards or is missing`() {
+        val config = EncodingConfig(dataShards = 4, parityShards = 2, shardSize = 16)
+        val originalData = ByteArray(128) { it.toByte() } // 2 chunks
+        val shards = encoder.encode(originalData, config)
+
+        // 2 shards from chunk 0 + 2 shards from chunk 1 = 4 distinct shards total, but < 4 per chunk
+        val splitAcrossChunks = listOf(shards[0], shards[1], shards[6], shards[7])
+        assertFalse(decoder.canReconstruct(splitAcrossChunks, config))
+        val result1 = decoder.decode(splitAcrossChunks)
+        assertEquals(ReconstructionError.INSUFFICIENT_SHARDS, (result1 as ReconstructionResult.Failure).error)
+
+        // All shards for chunk 0, zero shards for chunk 1
+        val missingChunk1 = shards.subList(0, 6)
+        assertFalse(decoder.canReconstruct(missingChunk1, config))
+        val result2 = decoder.decode(missingChunk1)
+        assertEquals(ReconstructionError.INSUFFICIENT_SHARDS, (result2 as ReconstructionResult.Failure).error)
+    }
+
+    @Test
+    fun `test decode deduplicates identical shards and rejects conflicting duplicates`() {
+        val config = EncodingConfig(dataShards = 3, parityShards = 2, shardSize = 16)
+        val originalData = "Duplicate shard handling test".toByteArray()
+        val shards = encoder.encode(originalData, config)
+
+        // Identical duplicate alongside k distinct shards should succeed
+        val withIdenticalDup = listOf(shards[0], shards[0].copy(data = shards[0].data.copyOf()), shards[1], shards[3])
+        val okResult = decoder.decode(withIdenticalDup)
+        assertTrue(okResult is ReconstructionResult.Success)
+        assertTrue(originalData.contentEquals((okResult as ReconstructionResult.Success).data))
+
+        // Conflicting data for the same shard index should report CORRUPTED_SHARDS
+        val conflicting = shards[0].copy(data = shards[0].data.copyOf().apply { this[0] = (this[0].toInt() xor 0xFF).toByte() })
+        val badResult = decoder.decode(listOf(shards[0], conflicting, shards[1], shards[2]))
+        assertEquals(ReconstructionError.CORRUPTED_SHARDS, (badResult as ReconstructionResult.Failure).error)
+    }
+
+    @Test
+    fun `test decode reports incompatible metadata, shard size mismatch, and invalid index`() {
+        val config = EncodingConfig(dataShards = 3, parityShards = 2, shardSize = 16)
+        val shardsA = encoder.encode("Payload A".toByteArray(), config)
+        val shardsB = encoder.encode("Payload B".toByteArray(), config)
+
+        val mixedMeta = decoder.decode(listOf(shardsA[0], shardsA[1], shardsB[2]))
+        assertEquals(ReconstructionError.INCOMPATIBLE_SHARDS, (mixedMeta as ReconstructionResult.Failure).error)
+
+        val wrongSize = shardsA[2].copy(data = ByteArray(8))
+        val sizeMismatch = decoder.decode(listOf(shardsA[0], shardsA[1], wrongSize))
+        assertEquals(ReconstructionError.SHARD_SIZE_MISMATCH, (sizeMismatch as ReconstructionResult.Failure).error)
+
+        val outOfRange = shardsA[2].copy(index = 99)
+        val badIndex = decoder.decode(listOf(shardsA[0], shardsA[1], outOfRange))
+        assertEquals(ReconstructionError.INVALID_SHARD_INDEX, (badIndex as ReconstructionResult.Failure).error)
+    }
+
+    @Test
+    fun `test decoding strategy reports fast path vs matrix inversion`() {
+        val config = EncodingConfig(dataShards = 4, parityShards = 2, shardSize = 64)
+        val originalData = ByteArray(200) { (it * 11).toByte() }
+        val shards = encoder.encode(originalData, config)
+
+        // All data shards present (even in reverse order, with extra parity shards) -> FAST_PATH_ALL_DATA
+        val allData = listOf(shards[5], shards[3], shards[1], shards[0], shards[2])
+        val fastResult = decoder.decode(allData) as ReconstructionResult.Success
+        assertTrue(originalData.contentEquals(fastResult.data))
+        assertEquals(DecodingStrategy.FAST_PATH_ALL_DATA, fastResult.diagnostics?.decodingStrategy)
+
+        // Missing one data shard -> MATRIX_INVERSION
+        val oneMissing = listOf(shards[4], shards[1], shards[2], shards[3])
+        val invResult = decoder.decode(oneMissing) as ReconstructionResult.Success
+        assertTrue(originalData.contentEquals(invResult.data))
+        assertEquals(DecodingStrategy.MATRIX_INVERSION, invResult.diagnostics?.decodingStrategy)
+    }
 }

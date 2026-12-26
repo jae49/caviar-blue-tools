@@ -217,4 +217,33 @@ class SecretReconstructorTest {
         
         assertArrayEquals(originalSecret, reconstructResult.expectSuccess())
     }
+
+    @Test
+    fun `reconstruct should reject valid shares when provided metadata is incompatible`() {
+        val config = SSSConfig(threshold = 3, totalShares = 5)
+        val split1 = splitter.split("secret one".toByteArray(), config).expectSuccess()
+        val split2 = splitter.split("secret two".toByteArray(), config).expectSuccess()
+
+        val result = reconstructor.reconstruct(split1.shares.take(3), split2.metadata)
+
+        assertEquals(SSSError.INCOMPATIBLE_SHARES, result.expectFailure().error)
+    }
+
+    @Test
+    fun `reconstruct should reject share whose index exceeds metadata totalShares even with valid dataHash`() {
+        val config = SSSConfig(threshold = 3, totalShares = 5)
+        val split = splitter.split("bound check".toByteArray(), config).expectSuccess()
+        val shares = split.shares
+
+        // Freshly constructed share with index > totalShares has a matching dataHash
+        val outOfRangeShare = SecretShare(
+            index = 6,
+            data = shares[0].data.copyOf(),
+            metadata = shares[0].metadata
+        )
+        assertTrue(outOfRangeShare.verifyIntegrity())
+
+        val result = reconstructor.reconstruct(listOf(shares[1], shares[2], outOfRangeShare))
+        assertEquals(SSSError.INVALID_SHARE, result.expectFailure().error)
+    }
 }

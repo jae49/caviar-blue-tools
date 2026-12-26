@@ -35,6 +35,14 @@ object ShareValidator {
      * @return Success with the share if valid, Failure with error details otherwise
      */
     fun validateShare(share: SecretShare): SSSResult<SecretShare> {
+        // Verify share index is within the split's configured totalShares range
+        if (share.index !in 1..share.metadata.totalShares) {
+            return SSSResult.Failure(
+                SSSError.INVALID_SHARE,
+                "Share index ${share.index} out of bounds [1, ${share.metadata.totalShares}]"
+            )
+        }
+
         // Verify the integrity hash
         if (!share.verifyIntegrity()) {
             return SSSResult.Failure(SSSError.INVALID_SHARE, "Share integrity check failed: data hash mismatch for share ${share.index}")

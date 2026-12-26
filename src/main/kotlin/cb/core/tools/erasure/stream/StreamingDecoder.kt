@@ -36,6 +36,8 @@ class StreamingDecoder {
         shardFlow.collect { shards ->
             for (shard in shards) {
                 val chunkIndex = shard.metadata.chunkIndex ?: 0
+                // Ignore trailing/redundant shards for chunks already decoded and emitted.
+                if (chunkIndex < nextChunkToEmit) continue
                 chunkMap.getOrPut(chunkIndex) { mutableListOf() }.add(shard)
             }
 

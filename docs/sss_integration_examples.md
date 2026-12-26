@@ -1,5 +1,7 @@
 # Shamir Secret Sharing Integration Examples
 
+> **Note:** The snippets below are architectural integration sketches illustrating how `cb.core.tools.sss` pairs with common storage, KMS, RPC, and recovery infrastructure. Third-party client types (AWS SDK, Vault, Web3j, PKCS#11, etc.) are illustrative and not dependencies of `caviar-blue-tools`.
+
 ## Table of Contents
 1. [Database Integration](#database-integration)
 2. [Cloud Storage Integration](#cloud-storage-integration)
@@ -308,7 +310,7 @@ class AzureBlobShareStorage(
             val blobClient = containerClient.getBlobClient(blobName)
             
             // Upload with metadata
-            val shareData = share.toBase64().toByteArray()
+            val shareData = share.toBase64().toByteArray(Charsets.UTF_8)
             blobClient.upload(
                 BinaryData.fromBytes(shareData),
                 true // overwrite
@@ -542,8 +544,9 @@ class SecretSharingGrpcService(
                 }
             }
         } catch (e: Exception) {
+            // Avoid returning raw exception details to external callers
             SplitResponse.newBuilder()
-                .setError("Internal error: ${e.message}")
+                .setError("Operation failed")
                 .build()
         }
     }
@@ -572,14 +575,15 @@ class SecretSharingGrpcService(
                 else -> {
                     ReconstructResponse.newBuilder()
                         .setSuccess(false)
-                        .setError("Unexpected result type")
+                        .setError("Operation failed")
                         .build()
                 }
             }
         } catch (e: Exception) {
+            // Avoid returning raw exception details to external callers
             ReconstructResponse.newBuilder()
                 .setSuccess(false)
-                .setError("Internal error: ${e.message}")
+                .setError("Operation failed")
                 .build()
         }
     }
@@ -1172,9 +1176,9 @@ class DisasterRecoverySystem(
             .filter { it.success }
             .mapNotNull { it.share }
         
-        // Attempt reconstruction
+        // Attempt reconstruction (passing plan.metadata validates shares against the original split)
         return if (recoveredShares.size >= plan.metadata.threshold) {
-            val secret = sss.reconstruct(recoveredShares).getOrNull()
+            val secret = sss.reconstruct(recoveredShares, plan.metadata).getOrNull()
             
             RecoveryResult(
                 success = secret != null,

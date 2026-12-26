@@ -154,6 +154,36 @@ class GaloisFieldTest {
         )
         
         assertEquals(expected, GaloisField.evaluatePolynomial(polynomial, x))
+        assertEquals(1, GaloisField.evaluatePolynomial(polynomial, 0))
+    }
+
+    @Test
+    fun testMultiplyRegionAndOffsetVariants() {
+        val src = ByteArray(45) { (it * 13 + 7).toByte() }
+        for (coeff in listOf(0, 1, 2, 17, 255)) {
+            // Test multiplyRegion (overwrite) with non-zero offsets and non-multiple-of-8 length
+            val dest = ByteArray(60) { 0xAA.toByte() }
+            GaloisField.multiplyRegion(coeff, src, 5, dest, 7, 37)
+            for (i in 0 until 37) {
+                val expected = GaloisField.multiply(coeff, src[5 + i].toInt() and 0xFF).toByte()
+                assertEquals(expected, dest[7 + i], "multiplyRegion mismatch at i=$i coeff=$coeff")
+            }
+            // Surrounding sentinel bytes must remain untouched
+            assertEquals(0xAA.toByte(), dest[6])
+            assertEquals(0xAA.toByte(), dest[7 + 37])
+
+            // Test multiplyRegionInto (XOR-accumulate) with non-zero offsets and non-multiple-of-8 length
+            val acc = ByteArray(60) { (it * 5 + 3).toByte() }
+            val originalAcc = acc.copyOf()
+            GaloisField.multiplyRegionInto(coeff, src, 3, acc, 9, 39)
+            for (i in 0 until 39) {
+                val prod = GaloisField.multiply(coeff, src[3 + i].toInt() and 0xFF)
+                val expected = ((originalAcc[9 + i].toInt() and 0xFF) xor prod).toByte()
+                assertEquals(expected, acc[9 + i], "multiplyRegionInto mismatch at i=$i coeff=$coeff")
+            }
+            assertEquals(originalAcc[8], acc[8])
+            assertEquals(originalAcc[9 + 39], acc[9 + 39])
+        }
     }
     
     @Test

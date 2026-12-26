@@ -91,6 +91,38 @@ class PolynomialGenerator(
             SecureMemory.clear(randomBytes)
         }
     }
+
+    /**
+     * Generates polynomial coefficients for all bytes of [secretBytes] into a single
+     * flat byte-major [ByteArray] of length `secretBytes.size * config.threshold`.
+     *
+     * Byte `b`'s coefficients live at `[b * threshold, (b + 1) * threshold)` with the
+     * secret byte at offset 0. Using one flat `ByteArray` instead of `secretSize`
+     * separate `IntArray`s eliminates up to 1024 allocations per split, shrinks memory
+     * 4×, and keeps evaluation sequential in L1 cache.
+     */
+    internal fun generateFlatCoefficientsForSecret(secretBytes: ByteArray, config: SSSConfig): ByteArray {
+        val threshold = config.threshold
+        val randomPerByte = threshold - 1
+        val flat = ByteArray(secretBytes.size * threshold)
+
+        if (randomPerByte == 0) {
+            System.arraycopy(secretBytes, 0, flat, 0, secretBytes.size)
+            return flat
+        }
+
+        val randomBytes = randomGenerator.nextBytes(secretBytes.size * randomPerByte)
+        return try {
+            for (byteIndex in secretBytes.indices) {
+                val flatBase = byteIndex * threshold
+                flat[flatBase] = secretBytes[byteIndex]
+                System.arraycopy(randomBytes, byteIndex * randomPerByte, flat, flatBase + 1, randomPerByte)
+            }
+            flat
+        } finally {
+            SecureMemory.clear(randomBytes)
+        }
+    }
     
     /**
      * Validates that generated coefficients meet security requirements.

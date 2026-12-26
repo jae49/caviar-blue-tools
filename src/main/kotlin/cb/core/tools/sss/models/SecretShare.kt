@@ -17,6 +17,7 @@
 package cb.core.tools.sss.models
 
 import cb.core.tools.sss.security.SecureMemory
+import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.Base64
 
@@ -140,44 +141,58 @@ data class SecretShare(
         const val SHARE_VERSION_LEGACY = "1.0"
         // Versions readable by the modern (5-field) share format.
         private val SUPPORTED_VERSIONS = setOf(SHARE_VERSION, SHARE_VERSION_V2)
-        private val SHARE_REGEX = Regex("^${SHARE_HEADER}_([^_]+)_([0-9]+)_([^_]+)_([^_]+)_(.*)$")
-        private val SHARE_REGEX_LEGACY = Regex("^${SHARE_HEADER}_([^_]+)_([0-9]+)_([^_]+)_(.+)$")
+        private val SHARE_REGEX = Regex("^${SHARE_HEADER}_([^_]+)_([0-9]+)_([^_]+)_([^_]+)_([^_]+)$")
+        private val SHARE_REGEX_LEGACY = Regex("^${SHARE_HEADER}_([^_]+)_([0-9]+)_([^_]+)_([^_]+)$")
 
         /**
-         * Computes SHA-256 hash of share data including index and metadata.
+         * Computes SHA-256 hash of share data including index and all security-relevant metadata.
          * 
-         * The hash includes:
-         * - Share index (to detect index tampering)
-         * - Share data (to detect data corruption)
-         * - Share set ID (to detect mixing shares from different operations)
+         * Uses length-prefixed canonical framing over:
+         * - Share index (detects index tampering)
+         * - Metadata parameters: threshold, totalShares, secretSize, secretHash, shareSetId
+         *   (detects metadata tampering and mixing shares from different operations)
+         * - Share data (detects data corruption)
          * 
          * @param index The share index
          * @param data The share data bytes
-         * @param metadata The share metadata containing shareSetId
+         * @param metadata The share metadata
          * @return 32-byte SHA-256 hash
          */
         fun computeDataHash(index: Int, data: ByteArray, metadata: ShareMetadata): ByteArray {
             // A local MessageDigest per call: MessageDigest is stateful and not
             // thread-safe, so a shared instance corrupts hashes under concurrency.
             val digest = MessageDigest.getInstance("SHA-256")
-            digest.update(index.toString().toByteArray())
+            val shareSetIdBytes = metadata.shareSetId.toByteArray(Charsets.UTF_8)
+            val header = ByteBuffer.allocate(20)
+                .putInt(index)
+                .putInt(metadata.threshold)
+                .putInt(metadata.totalShares)
+                .putInt(metadata.secretSize)
+                .putInt(shareSetIdBytes.size)
+                .array()
+            digest.update(header)
+            digest.update(metadata.secretHash)
+            digest.update(shareSetIdBytes)
+            digest.update(ByteBuffer.allocate(4).putInt(data.size).array())
             digest.update(data)
-            digest.update(metadata.shareSetId.toByteArray())
             return digest.digest()
         }
 
         /**
          * Deserializes a share from a Base64-encoded string.
          * 
-         * Supports both v2.0 format (with integrity hash) and v1.0 legacy format.
-         * For legacy shares, the integrity hash is computed during deserialization.
+         * Supports v3.0 and v2.0 formats (both require a non-empty integrity hash).
+         * Legacy v1.0 shares lack integrity hashes and are rejected by default to
+         * prevent downgrade/tampering attacks; pass [allowLegacyV1] = `true` only
+         * when explicitly migrating trusted v1.0 shares.
          * 
          * @param encoded Base64-encoded share string
+         * @param allowLegacyV1 Whether to permit unauthenticated v1.0 shares (default: false)
          * @return Deserialized SecretShare instance
-         * @throws IllegalArgumentException if the format is invalid or unsupported
+         * @throws IllegalArgumentException if the format is invalid, unsupported, or missing a hash
          */
-        fun fromBase64(encoded: String): SecretShare {
-            // Try new format first
+        fun fromBase64(encoded: String, allowLegacyV1: Boolean = false): SecretShare {
+            // Try modern format (requires non-empty integrity hash)
             val match = SHARE_REGEX.matchEntire(encoded)
             if (match != null) {
                 val groupValues = match.groupValues
@@ -185,7 +200,7 @@ data class SecretShare(
                 val indexStr = groupValues[2]
                 val metadataStr = groupValues[3]
                 val dataStr = groupValues[4]
-                val hashStr = if (groupValues.size > 5) groupValues[5] else ""
+                val hashStr = groupValues[5]
 
                 require(version in SUPPORTED_VERSIONS) {
                     "Unsupported share version: $version"
@@ -196,16 +211,12 @@ data class SecretShare(
                 
                 val metadata = ShareMetadata.fromBase64(metadataStr)
                 val data = Base64.getDecoder().decode(dataStr)
-                val dataHash = if (hashStr.isNotEmpty()) {
-                    Base64.getDecoder().decode(hashStr)
-                } else {
-                    computeDataHash(index, data, metadata)
-                }
+                val dataHash = Base64.getDecoder().decode(hashStr)
 
                 return SecretShare(index, data, metadata, dataHash)
             }
             
-            // Try legacy format
+            // Try legacy format (4 fields, no integrity hash)
             val legacyMatch = SHARE_REGEX_LEGACY.matchEntire(encoded)
                 ?: throw IllegalArgumentException("Invalid share format")
 
@@ -213,6 +224,9 @@ data class SecretShare(
             
             require(version == SHARE_VERSION_LEGACY) { 
                 "Unsupported share version: $version" 
+            }
+            require(allowLegacyV1) {
+                "Legacy v1.0 shares do not include integrity hashes; pass allowLegacyV1 = true to deserialize"
             }
 
             val index = indexStr.toIntOrNull() 

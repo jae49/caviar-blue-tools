@@ -21,7 +21,11 @@ data class Shard(
     val data: ByteArray,
     val metadata: ShardMetadata
 ) {
-    val isDataShard: Boolean = index < metadata.config.dataShards
+    init {
+        require(index >= 0) { "Shard index must be non-negative, got: $index" }
+    }
+
+    val isDataShard: Boolean = (index % metadata.config.totalShards) < metadata.config.dataShards
     val isParityShard: Boolean = !isDataShard
 
     override fun equals(other: Any?): Boolean {

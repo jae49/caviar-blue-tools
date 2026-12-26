@@ -57,22 +57,27 @@ object MatrixUtils {
                 augmented[pivotRow] = temp
             }
             
-            // Scale pivot row
-            val pivot = augmented[col][col]
-            val pivotInv = GaloisField.inverse(pivot)
-            for (j in 0 until 2 * n) {
-                augmented[col][j] = GaloisField.multiply(augmented[col][j], pivotInv)
+            // Scale pivot row (columns < col are already 0; skip entirely when pivot == 1)
+            val pivotRowArr = augmented[col]
+            val pivot = pivotRowArr[col]
+            if (pivot != 1) {
+                val pivotInv = GaloisField.inverse(pivot)
+                val invRow = GaloisField.mulRow(pivotInv)
+                for (j in col until 2 * n) {
+                    pivotRowArr[j] = invRow[pivotRowArr[j]].toInt() and 0xFF
+                }
             }
             
-            // Eliminate column
+            // Eliminate column (columns < col in pivotRowArr are already 0)
             for (row in 0 until n) {
-                if (row != col && augmented[row][col] != 0) {
-                    val factor = augmented[row][col]
-                    for (j in 0 until 2 * n) {
-                        augmented[row][j] = GaloisField.add(
-                            augmented[row][j],
-                            GaloisField.multiply(factor, augmented[col][j])
-                        )
+                if (row != col) {
+                    val targetRow = augmented[row]
+                    val factor = targetRow[col]
+                    if (factor != 0) {
+                        val factorRow = GaloisField.mulRow(factor)
+                        for (j in col until 2 * n) {
+                            targetRow[j] = targetRow[j] xor (factorRow[pivotRowArr[j]].toInt() and 0xFF)
+                        }
                     }
                 }
             }

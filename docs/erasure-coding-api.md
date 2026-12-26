@@ -4,9 +4,9 @@
 
 ### Core Classes
 
-#### ReedSolomonEncoder
+#### `ReedSolomonEncoder`
 
-Main class for encoding data into erasure-coded shards.
+Main class for encoding data into systematic Reed-Solomon shards.
 
 ```kotlin
 class ReedSolomonEncoder {
@@ -15,152 +15,201 @@ class ReedSolomonEncoder {
 ```
 
 **Parameters:**
-- `data`: The input data to encode
-- `config`: Configuration specifying shard counts and sizes
+- `data`: Non-empty input data to encode.
+- `config`: Encoding configuration (`dataShards`, `parityShards`, `shardSize`).
 
-**Returns:** List of encoded shards (data + parity)
+**Returns:** List of `Shard` objects in chunk order. Each chunk produces `config.totalShards` shards (`config.dataShards` systematic data shards followed by `config.parityShards` parity shards), with global indices `chunkIndex * totalShards + localIndex`.
 
 **Implementation:**
-- Uses systematic matrix-based Reed-Solomon encoding
-- Guarantees reconstruction from ANY k valid shards
+- Systematic matrix-based Reed-Solomon over GF(256) using a shared Cauchy generator ([`RSMatrix`](#rsmatrix)).
+- Provably MDS: guarantees reconstruction from **any** `k` valid shards per chunk out of `n` total.
 
 **Throws:**
-- `IllegalArgumentException` if data is empty
+- `IllegalArgumentException` if `data` is empty.
 
 ---
 
-#### ReedSolomonDecoder
+#### `ReedSolomonDecoder`
 
 Main class for reconstructing data from available shards.
 
 ```kotlin
 class ReedSolomonDecoder {
     fun decode(shards: List<Shard>): ReconstructionResult
+    fun canReconstruct(shards: List<Shard>, config: EncodingConfig): Boolean
 }
 ```
 
 **Parameters:**
-- `shards`: Available shards (must have at least `dataShards` count)
+- `shards`: Available shards in any order. Duplicate identical shards are deduplicated; conflicting duplicates are rejected with `CORRUPTED_SHARDS`.
+- `config`: Expected encoding configuration for `canReconstruct`.
 
-**Returns:** `ReconstructionResult` indicating success or failure
+**Returns:**
+- `decode`: `ReconstructionResult.Success` containing the verified original bytes and `ReconstructionDiagnostics`, or `ReconstructionResult.Failure` with a specific `ReconstructionError`.
+- `canReconstruct`: `true` if metadata, shard sizes, and index bounds are consistent and every expected chunk (`0 until expectedChunks`) has at least `config.dataShards` distinct shards.
 
 **Implementation:**
-- Uses systematic matrix-based decoding
-- Can reconstruct from ANY k valid shards out of n total
+- Fast path (`DecodingStrategy.FAST_PATH_ALL_DATA`): when all data shards are present, copies data shards directly without GF arithmetic.
+- Erasure path (`DecodingStrategy.MATRIX_INVERSION`): prioritizes intact data shards (copied directly via `System.arraycopy`), caches inverted $k \times k$ submatrices across chunks with matching erasure patterns, and reconstructs only missing data shards directly into the output buffer.
+- Verifies reconstructed output against the SHA-256 checksum in `ShardMetadata`.
 
 ---
 
-### Models Package: `cb.core.tools.erasure.models`
+#### `SpaceEfficientReedSolomonEncoder`
 
-#### EncodingConfig
+Encoder that minimizes padding overhead on small files by sizing single-chunk shards to `ceil(data.size / dataShards)`.
 
-Configuration for Reed-Solomon encoding.
+```kotlin
+class SpaceEfficientReedSolomonEncoder {
+    fun encode(data: ByteArray, config: EncodingConfig): List<Shard>
+    fun encode(
+        data: ByteArray,
+        dataShards: Int,
+        parityShards: Int,
+        shardSize: Int? = null
+    ): List<ByteArray>
+}
+```
+
+**Behavior:**
+- `encode(data, config)`: If `data.size <= optimalShardSize * config.dataShards` (where `optimalShardSize` is bounded by `config.shardSize`), encodes as a single chunk with `actualShardSize = ceil(data.size / config.dataShards)` and records `actualShardSize` in `ShardMetadata.config`. Larger inputs delegate to standard multi-chunk encoding using `config.shardSize`.
+- `encode(data, dataShards, parityShards, shardSize)`: Low-level byte-array interface. When `shardSize` is explicitly provided, requires `shardSize > 0` and `shardSize * dataShards >= data.size` (throws `IllegalArgumentException` rather than truncating).
+- Shards produced by `encode(data, config)` decode directly with `ReedSolomonDecoder`.
+
+---
+
+## Models Package: `cb.core.tools.erasure.models`
+
+### `EncodingConfig`
 
 ```kotlin
 data class EncodingConfig(
-    val dataShards: Int,        // Minimum shards needed for reconstruction
-    val parityShards: Int,      // Redundancy shards
+    val dataShards: Int,        // Minimum shards per chunk needed for reconstruction (k)
+    val parityShards: Int,      // Redundancy shards per chunk (n - k)
     val shardSize: Int = 8192   // Bytes per shard
 ) {
     val totalShards: Int = dataShards + parityShards
 }
 ```
 
-**Parameters:**
-- `dataShards`: Number of data shards (k in k-of-n)
-- `parityShards`: Number of parity/redundancy shards
-- `shardSize`: Size of each shard in bytes
-
-**Constraints:**
+**Constraints (validated in `init`):**
 - `dataShards > 0`
 - `parityShards > 0`
-- `totalShards ≤ 256`
+- `dataShards + parityShards <= 256` (GF(256) limit)
+- `shardSize > 0`
 
 ---
 
-#### Shard
-
-Represents a single encoded data or parity shard.
+### `Shard`
 
 ```kotlin
 data class Shard(
-    val index: Int,
+    val index: Int,             // Non-negative global shard index
     val data: ByteArray,
     val metadata: ShardMetadata
 ) {
-    val isDataShard: Boolean
-    val isParityShard: Boolean
+    val isDataShard: Boolean    // (index % metadata.config.totalShards) < metadata.config.dataShards
+    val isParityShard: Boolean  // !isDataShard
 }
 ```
 
+**Constraints:** `index >= 0`. Uses content-based `equals`/`hashCode` on `data`.
+
 ---
 
-#### ShardMetadata
-
-Metadata associated with each shard.
+### `ShardMetadata`
 
 ```kotlin
 data class ShardMetadata(
     val originalSize: Long,
     val config: EncodingConfig,
-    val checksum: String,
-    val timestamp: Long = System.currentTimeMillis(),
-    val chunkIndex: Int? = null
+    val checksum: String,       // Lowercase hex SHA-256 of the original data
+    val chunkIndex: Int? = null // Stream chunk index stamped by StreamingEncoder
+) {
+    val timestamp: Long = System.currentTimeMillis()
+}
+```
+
+**Note:** `timestamp` is declared in the class body so it is excluded from `equals`/`hashCode`, ensuring deterministic shard equality when encoding identical data twice.
+
+---
+
+### `ReconstructionResult`, `ReconstructionError`, and Diagnostics
+
+```kotlin
+sealed class ReconstructionResult {
+    data class Success(
+        val data: ByteArray,
+        val diagnostics: ReconstructionDiagnostics? = null
+    ) : ReconstructionResult()
+
+    data class Failure(
+        val error: ReconstructionError,
+        val message: String? = null,
+        val diagnostics: ReconstructionDiagnostics? = null
+    ) : ReconstructionResult()
+
+    data class Partial(
+        val recoveredBytes: Long,
+        val totalBytes: Long,
+        val diagnostics: ReconstructionDiagnostics? = null
+    ) : ReconstructionResult()
+}
+
+enum class ReconstructionError(val description: String) {
+    INSUFFICIENT_SHARDS,
+    CORRUPTED_SHARDS,
+    INVALID_CONFIGURATION,
+    MATH_ERROR,
+    INCOMPATIBLE_SHARDS,
+    MATRIX_INVERSION_FAILED,
+    POLYNOMIAL_INTERPOLATION_FAILED,
+    SHARD_SIZE_MISMATCH,
+    INVALID_SHARD_INDEX,
+    DECODING_TIMEOUT
+}
+
+data class ReconstructionDiagnostics(
+    val usedShardIndices: List<Int>,
+    val attemptedCombinations: List<List<Int>>? = null,
+    val reconstructionTimeMs: Long? = null,
+    val memoryUsedBytes: Long? = null,
+    val decodingStrategy: DecodingStrategy? = null,
+    val warnings: List<String>? = null,
+    val performanceMetrics: PerformanceMetrics? = null
+)
+
+enum class DecodingStrategy {
+    FAST_PATH_ALL_DATA,
+    MATRIX_INVERSION
+}
+
+data class PerformanceMetrics(
+    val matrixOperationsCount: Int? = null,
+    val fieldOperationsCount: Long? = null,
+    val chunkProcessingTimeMs: Map<Int, Long>? = null,
+    val cacheHitRate: Double? = null
 )
 ```
 
 ---
 
-#### ReconstructionResult
+## Streaming Package: `cb.core.tools.erasure.stream`
 
-Sealed class representing decoding outcomes.
+### `StreamingEncoder`
 
-```kotlin
-sealed class ReconstructionResult {
-    data class Success(val data: ByteArray) : ReconstructionResult()
-    data class Failure(
-        val error: ReconstructionError,
-        val message: String? = null
-    ) : ReconstructionResult()
-    data class Partial(
-        val recoveredBytes: Long,
-        val totalBytes: Long
-    ) : ReconstructionResult()
-}
-```
-
----
-
-#### ReconstructionError
-
-Enumeration of possible reconstruction failures.
-
-```kotlin
-enum class ReconstructionError {
-    INSUFFICIENT_SHARDS,      // Not enough shards for reconstruction
-    CORRUPTED_SHARDS,        // Checksum verification failed
-    INVALID_CONFIGURATION,   // Inconsistent shard metadata
-    MATH_ERROR              // Mathematical computation error
-}
-```
-
----
-
-### Streaming Package: `cb.core.tools.erasure.stream`
-
-#### StreamingEncoder
-
-Encoder for processing large data streams.
+Cold `Flow`-based encoder for processing large `InputStream`s chunk by chunk.
 
 ```kotlin
 class StreamingEncoder {
-    suspend fun encodeStream(
+    fun setBufferSize(size: Int)
+
+    fun encodeStream(
         input: InputStream,
-        config: EncodingConfig,
-        bufferSize: Int = DEFAULT_BUFFER_SIZE
+        config: EncodingConfig
     ): Flow<Shard>
-    
-    suspend fun encodeChunked(
+
+    fun encodeChunked(
         input: InputStream,
         chunkSize: Int,
         config: EncodingConfig
@@ -168,78 +217,72 @@ class StreamingEncoder {
 }
 ```
 
-**Features:**
-- Memory-efficient chunk processing
-- Kotlin Flow integration
-- Configurable buffer sizes
+**Notes:**
+- Neither method is `suspend`; both return cold `Flow`s executed when collected.
+- `encodeChunked` emits ready-to-decode `List<Shard>` batches stamped with incrementing `ShardMetadata.chunkIndex` values (`0, 1, 2, ...`) and pairs directly with `StreamingDecoder.decodeStream`.
+- `encodeStream` emits a flat `Flow<Shard>` (also stamped with `chunkIndex`) using the buffer size configured via `setBufferSize` (default: 1 MB). Prefer `encodeChunked` when pairing with `StreamingDecoder`.
 
 ---
 
-#### StreamingDecoder
+### `StreamingDecoder`
 
-Decoder for reconstructing data from streaming shards.
+Cold `Flow`-based decoder that buffers incoming shard batches by `ShardMetadata.chunkIndex` and emits reconstructed chunks strictly in order (`0, 1, 2, ...`).
 
 ```kotlin
 class StreamingDecoder {
-    suspend fun decodeStream(
-        shardFlow: Flow<List<Shard>>
-    ): Flow<ByteArray>
+    fun decodeStream(shardFlow: Flow<List<Shard>>): Flow<ByteArray>
 }
+
+class ReconstructionException(
+    message: String,
+    val error: ReconstructionError
+) : Exception(message)
 ```
+
+**Behavior:**
+- Handles out-of-order shard arrival and incremental delivery across multi-sub-chunk buffers.
+- Emitted chunks are removed from the internal buffer immediately; trailing redundant shards for already-emitted chunks are ignored.
+- Throws `ReconstructionException` if decoding a chunk fails or if un-reconstructable chunks remain when the upstream flow completes.
 
 ---
 
-### Performance Package: `cb.core.tools.erasure.performance`
+## Matrix Package: `cb.core.tools.erasure.matrix`
 
-#### OptimizedReedSolomonEncoder
+### `RSMatrix`
 
-High-performance encoder with parallel processing.
+Single source of truth for the systematic Cauchy/MDS generator matrix used by every encoder and decoder.
 
 ```kotlin
-class OptimizedReedSolomonEncoder {
-    fun encode(data: ByteArray, config: EncodingConfig): List<Shard>
-    fun shutdown()  // Clean up thread pool
+object RSMatrix {
+    fun parityMatrix(dataShards: Int, parityShards: Int): Array<IntArray>
+    fun generator(dataShards: Int, totalShards: Int): Array<IntArray>
 }
 ```
 
-**Features:**
-- Parallel chunk processing
-- Optimized for common configurations
-- Thread pool management
-- Matrix caching for performance
-- SIMD-style optimizations where applicable
+- `parityMatrix(k, m)` returns the cached `m × k` Cauchy matrix $C_{i,j} = (i \oplus (m + j))^{-1}$ in GF(256).
+- `generator(k, n)` returns the cached `n × k` systematic `[I_k | C]` matrix.
+- **Read-only contract:** Returned arrays are shared cached instances and **must not** be mutated by callers.
 
----
-
-#### RobustReedSolomonDecoder
-
-Enhanced decoder with comprehensive validation.
+### `MatrixUtils`
 
 ```kotlin
-class RobustReedSolomonDecoder {
-    fun decode(shards: List<Shard>): ReconstructionResult
-    fun canReconstruct(
-        shards: List<Shard>,
-        originalConfig: EncodingConfig
-    ): Boolean
+object MatrixUtils {
+    fun invertMatrix(matrix: Array<IntArray>): Array<IntArray>?
+    fun extractSubmatrix(matrix: Array<IntArray>, rowIndices: List<Int>): Array<IntArray>
 }
 ```
 
-**Features:**
-- Pre-validation of shard consistency
-- Detailed error reporting
-- Fallback recovery strategies
-- Multiple matrix inversion strategies
-- Alternative shard combination attempts on failure
-- Enhanced diagnostics for troubleshooting
+### `SystematicRSEncoder` and `SystematicRSDecoder`
+
+Lower-level matrix encoder and decoder backing `ReedSolomonEncoder` and `ReedSolomonDecoder`. Both also expose raw `List<ByteArray>` overloads (`encode(data, dataShards, parityShards)` and `decode(shards, shardIndices, dataShards, totalShards)`) for callers managing their own framing/metadata.
 
 ---
 
-### Mathematical Package: `cb.core.tools.erasure.math`
+## Math Package: `cb.core.tools.erasure.math`
 
-#### GaloisField
+### `GaloisField`
 
-Low-level Galois Field GF(256) operations.
+GF(256) finite-field arithmetic (primitive polynomial `0x11d`: $x^8 + x^4 + x^3 + x^2 + 1$) backed by precomputed `exp`, `log`, and 64 KB multiplication lookup tables.
 
 ```kotlin
 object GaloisField {
@@ -247,117 +290,61 @@ object GaloisField {
     fun subtract(a: Int, b: Int): Int
     fun multiply(a: Int, b: Int): Int
     fun divide(a: Int, b: Int): Int
-    fun power(a: Int, n: Int): Int
+    fun power(base: Int, exponent: Int): Int
     fun inverse(a: Int): Int
-}
-```
+    fun exp(exponent: Int): Int
+    fun log(value: Int): Int
+    fun isValid(value: Int): Boolean
 
-**Note:** These are low-level operations used internally by the encoder/decoder.
+    fun multiplyRegion(
+        coeff: Int,
+        src: ByteArray,
+        srcOffset: Int,
+        dest: ByteArray,
+        destOffset: Int,
+        len: Int
+    )
 
----
+    fun multiplyRegionInto(
+        coeff: Int,
+        src: ByteArray,
+        dest: ByteArray,
+        len: Int = src.size
+    )
 
-### Matrix Package: `cb.core.tools.erasure.matrix`
+    fun multiplyRegionInto(
+        coeff: Int,
+        src: ByteArray,
+        srcOffset: Int,
+        dest: ByteArray,
+        destOffset: Int,
+        len: Int
+    )
 
-#### MatrixUtils
-
-Matrix operations for systematic Reed-Solomon encoding/decoding.
-
-```kotlin
-object MatrixUtils {
-    fun generateVandermondeMatrix(k: Int, n: Int): Array<IntArray>
-    fun generateCauchyMatrix(k: Int, n: Int): Array<IntArray>
-    fun invertMatrix(matrix: Array<IntArray>): Array<IntArray>?
-    fun multiplyMatrixVector(matrix: Array<IntArray>, vector: IntArray): IntArray
-    fun extractSubmatrix(matrix: Array<IntArray>, rowIndices: List<Int>): Array<IntArray>
-}
-```
-
-**Features:**
-- Vandermonde and Cauchy matrix generation
-- Matrix inversion using Gaussian elimination in GF(256)
-- Optimized matrix-vector multiplication
-- Matrix caching for common configurations
-
----
-
-## Usage Patterns
-
-### Basic Encoding/Decoding
-
-```kotlin
-// Setup
-val config = EncodingConfig(dataShards = 4, parityShards = 2)
-val encoder = ReedSolomonEncoder()
-val decoder = ReedSolomonDecoder()
-
-// Encode
-val shards = encoder.encode(data, config)
-
-// Decode - works with ANY 4 shards out of 6 total
-when (val result = decoder.decode(availableShards)) {
-    is ReconstructionResult.Success -> handleData(result.data)
-    is ReconstructionResult.Failure -> handleError(result.error)
-}
-```
-
-### Streaming Large Files
-
-```kotlin
-runBlocking {
-    val encoder = StreamingEncoder()
-    inputStream.use { input ->
-        encoder.encodeStream(input, config)
-            .collect { shard -> saveShard(shard) }
-    }
-}
-```
-
-### Performance-Critical Applications
-
-```kotlin
-val encoder = OptimizedReedSolomonEncoder()
-try {
-    val shards = encoder.encode(largeData, config)
-    distributeShards(shards)
-} finally {
-    encoder.shutdown()
+    fun evaluatePolynomial(polynomial: IntArray, x: Int): Int
 }
 ```
 
 ---
 
-## Error Handling
+## Error Handling & Thread Safety
 
-All encoding operations may throw:
-- `IllegalArgumentException` for invalid parameters
-- `OutOfMemoryError` for excessive data sizes
-
-Decoding operations return `ReconstructionResult.Failure` with:
-- Specific error enum value
-- Optional detailed error message
-
----
-
-## Thread Safety
-
-- `ReedSolomonEncoder`: Thread-safe (stateless)
-- `ReedSolomonDecoder`: Thread-safe (stateless)
-- `OptimizedReedSolomonEncoder`: Thread-safe with internal thread pool
-- `StreamingEncoder/Decoder`: Use within appropriate coroutine scope
+- **Encoding** throws `IllegalArgumentException` on invalid configs, empty data, or undersized explicit `shardSize`.
+- **Decoding** returns `ReconstructionResult.Failure(error, message)` rather than throwing (except `StreamingDecoder`, which throws `ReconstructionException` on stream failure).
+- **Thread safety**: `ReedSolomonEncoder`, `ReedSolomonDecoder`, `SpaceEfficientReedSolomonEncoder`, `RSMatrix`, `MatrixUtils`, and `GaloisField` are thread-safe. `StreamingEncoder` has mutable `bufferSize` state; configure it before concurrent use or use one instance per stream.
 
 ---
 
 ## Performance Characteristics
 
-| Operation | Complexity | Typical Throughput |
-|-----------|------------|-------------------|
-| Encoding | O(n × p) | 25-175 MB/s |
-| Decoding (no erasures) | O(n) | 100-400 MB/s |
-| Decoding (with erasures) | O(n × k²) | 50-150 MB/s |
+Measured on JDK 25 (`gradle slowTests`, 1 MB–4 MB payloads):
 
-Where:
-- n = data size
-- p = parity shard count
-- k = data shard count
+| Operation | Complexity | Measured Throughput |
+|-----------|------------|---------------------|
+| Encoding (`8+4`, 4 MB) | $O(\text{bytes} \times p)$ | ~550 MB/s |
+| Encoding (`4+2`, 1 MB) | $O(\text{bytes} \times p)$ | ~650 MB/s |
+| Decoding (all data shards) | $O(\text{bytes})$ | Memory-copy speed |
+| Decoding (`10+6`, 1 MB, 2–3 erasures) | $O(k^3 + \text{bytes} \times e)$ | ~960–1,650 MB/s |
+| Decoding (`10+6`, 1 MB, 6 erasures / max) | $O(k^3 + \text{bytes} \times e)$ | ~815 MB/s |
 
-**Note:** The systematic algorithm provides excellent parallelization opportunities and guarantees reconstruction from ANY k valid shards.
+Where $k$ = `dataShards`, $p$ = `parityShards`, and $e \le p$ = missing data shards (the $O(k^3)$ matrix inversion is cached per unique erasure pattern across all chunks in a decode call).

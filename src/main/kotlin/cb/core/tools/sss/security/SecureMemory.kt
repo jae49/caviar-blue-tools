@@ -16,8 +16,8 @@
 
 package cb.core.tools.sss.security
 
-import java.security.SecureRandom
 import java.util.Arrays
+import java.util.concurrent.ThreadLocalRandom
 
 /**
  * Utility class for secure memory handling of sensitive data.
@@ -26,8 +26,6 @@ import java.util.Arrays
  * information leakage through memory dumps, swap files, or other side channels.
  */
 object SecureMemory {
-    
-    private val secureRandom = SecureRandom()
     
     /**
      * Securely clears a byte array by overwriting it with random data multiple times.
@@ -44,12 +42,15 @@ object SecureMemory {
         if (data == null || data.isEmpty()) return
         
         try {
-            // Multiple passes with different patterns
+            // Multiple passes with different patterns. Overwrite filler bytes are
+            // immediately replaced by 0xFF and 0x00, so ThreadLocalRandom avoids
+            // global SecureRandom monitor contention under concurrent workloads.
+            val rng = ThreadLocalRandom.current()
             repeat(passes) { pass ->
                 when (pass % 3) {
                     0 -> {
                         // Random overwrite
-                        secureRandom.nextBytes(data)
+                        rng.nextBytes(data)
                     }
                     1 -> {
                         // All ones
@@ -62,8 +63,10 @@ object SecureMemory {
                 }
             }
             
-            // Final zero fill
-            Arrays.fill(data, 0x00.toByte())
+            // Ensure final state is all zeros without duplicating a trailing zero pass
+            if (passes <= 0 || (passes - 1) % 3 != 2) {
+                Arrays.fill(data, 0x00.toByte())
+            }
         } catch (e: Exception) {
             // Even if clearing fails, we tried our best
             // Don't throw to avoid disrupting the main flow

@@ -51,11 +51,9 @@ class StreamingEncoder {
             // needs a right-sized copy.
             val data = if (bytesRead < bufferSize) buffer.copyOf(bytesRead) else buffer
 
-            val shards = encoder.encode(data, config)
+            val shards = encoder.encode(data, config, streamChunkIndex = chunkIndex)
             for (shard in shards) {
-                // Stamp chunkIndex so shards from different buffers don't collapse
-                // onto chunk 0 and collide when the decoder regroups them.
-                emit(shard.copy(metadata = shard.metadata.copy(chunkIndex = chunkIndex)))
+                emit(shard)
             }
 
             chunkIndex++
@@ -79,15 +77,7 @@ class StreamingEncoder {
             // buffer is copied to a right-sized array.
             val data = if (bytesRead < chunkSize) buffer.copyOf(bytesRead) else buffer
 
-            val shards = encoder.encode(data, config)
-            val chunkedShards = shards.map { shard ->
-                shard.copy(
-                    metadata = shard.metadata.copy(
-                        chunkIndex = chunkIndex
-                    )
-                )
-            }
-            
+            val chunkedShards = encoder.encode(data, config, streamChunkIndex = chunkIndex)
             emit(chunkedShards)
             chunkIndex++
             bytesRead = input.read(buffer)

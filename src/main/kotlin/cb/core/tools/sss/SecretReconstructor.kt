@@ -61,8 +61,17 @@ class SecretReconstructor {
             if (validationFailure != null) return validationFailure
         }
 
+        val shareMetadata = shares.first().metadata
+        if (metadata != null && !shareMetadata.isCompatibleWith(metadata)) {
+            val secureMessage = SecureErrorHandler.sanitizeError(
+                IllegalArgumentException("Provided metadata incompatible with share metadata"),
+                SecureErrorHandler.ErrorCategory.INCOMPATIBLE_SHARES
+            )
+            return SSSResult.Failure(SSSError.INCOMPATIBLE_SHARES, secureMessage)
+        }
+
         // Extract threshold from first share's metadata
-        val threshold = shares.first().metadata.threshold
+        val threshold = shareMetadata.threshold
         
         // Use only the first 'threshold' shares for reconstruction
         val sharesToUse = shares.take(threshold)
@@ -74,19 +83,19 @@ class SecretReconstructor {
         val xs = IntArray(sharesToUse.size) { sharesToUse[it].index }
         val weights = lagrangeWeightsAtZero(xs)
 
-        // Reconstruct each byte of the secret as f(0) = sum_i weight_i * y_i.
+        // Reconstruct the secret a whole share at a time via region multiply:
+        //   f(0) = sum_i weight_i * share_i
+        // Sequential per-share access with single-lookup mulTable (and copy/word-XOR
+        // fast paths for weight == 1) replaces per-byte log/exp arithmetic.
         val reconstructedSecret = ByteArray(secretSize)
-        for (byteIndex in 0 until secretSize) {
-            var acc = 0
-            for (i in sharesToUse.indices) {
-                val yi = sharesToUse[i].data[byteIndex].toInt() and 0xFF
-                acc = GaloisField.add(acc, GaloisField.multiply(weights[i], yi))
+        if (sharesToUse.isNotEmpty()) {
+            GaloisField.multiplyRegion(weights[0], sharesToUse[0].data, 0, reconstructedSecret, 0, secretSize)
+            for (i in 1 until sharesToUse.size) {
+                GaloisField.multiplyRegionInto(weights[i], sharesToUse[i].data, 0, reconstructedSecret, 0, secretSize)
             }
-            reconstructedSecret[byteIndex] = acc.toByte()
         }
         
         // Validate against share metadata
-        val shareMetadata = shares.first().metadata
         val reconstructionResult = validateReconstruction(reconstructedSecret, shareMetadata)
         if (reconstructionResult is SSSResult.Failure) {
             return reconstructionResult
